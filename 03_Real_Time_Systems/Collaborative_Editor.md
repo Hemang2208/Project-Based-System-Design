@@ -17,22 +17,26 @@ Design a Google-Docs-style collaborative editor: multiple users type in the same
 ## 3. Requirements and Assumptions
 
 **Functional**
+
 - Real-time text editing with live remote cursors and presence.
 - Offline edits that merge on reconnect.
 - Version history and ability to restore an earlier state.
 - Access control: owner/editor/viewer.
 
 **Non-functional**
+
 - Local keystroke latency < 20 ms; remote propagation < 200 ms.
 - No lost edits under concurrent typing.
 - Reconnect within 5 s and replay missed operations.
 
 **Assumptions**
+
 - Documents up to ~100 KB text in v1.
 - 2–20 concurrent editors per document.
 - No rich media co-editing yet.
 
 **Clarifying questions**
+
 1. Is this character-level or block-level collaboration? → block-level with text ops inside a block.
 2. Is strict ordering required? → convergence is required, not a single global order.
 3. Do we need offline mobile editing? → yes.
@@ -113,14 +117,14 @@ flowchart LR
 
 ## 8. Detailed Component Design
 
-| Component | Responsibility |
-| --- | --- |
+| Component         | Responsibility                                                      |
+| ----------------- | ------------------------------------------------------------------- |
 | WebSocket gateway | Hold sockets, join rooms, broadcast ops, manage presence heartbeats |
-| Document service | Authorize, assign versions, append ops, produce snapshots |
-| Redis pub/sub | Cross-node room fan-out and presence state |
-| PostgreSQL | Durable op log and snapshots |
-| Compaction worker | Periodically fold ops into a snapshot and archive old ops |
-| Object storage | Large historical snapshots |
+| Document service  | Authorize, assign versions, append ops, produce snapshots           |
+| Redis pub/sub     | Cross-node room fan-out and presence state                          |
+| PostgreSQL        | Durable op log and snapshots                                        |
+| Compaction worker | Periodically fold ops into a snapshot and archive old ops           |
+| Object storage    | Large historical snapshots                                          |
 
 **Conflict resolution choice:** CRDT (e.g. Yjs) makes concurrent edits converge without a central OT transform; it fits offline editing well but increases memory per document. OT needs a central server transform and is harder to get right with many clients. For a 2–3 year engineer, choosing a library like Yjs and explaining the convergence property is a stronger answer than hand-rolling OT.
 
@@ -138,28 +142,28 @@ flowchart LR
 
 ## 10. Progressive Scaling Strategy
 
-| Users | Bottleneck | Change | Cost / trade-off |
-| --- | --- | --- | --- |
-| 50 | None | Single Node Socket.IO + in-memory rooms + Postgres | Restart loses sockets |
-| 5,000 | Cross-process broadcast | Redis pub/sub adapter; shared presence | Extra hop, eventual presence |
-| 50,000 | Op log growth and fan-out | Snapshot compaction; room-level batching (e.g. 20 ms window) | Slight latency increase |
-| 500,000 | Gateway connection count | Multiple gateways behind LB with sticky routing or shared room map; partitioned op tables | Operational complexity |
-| 5,000,000 | Hot documents and global latency | Regional rooms, document sharding by ID, CRDT state served from cache | Cross-region collaboration becomes harder |
+| Users     | Bottleneck                       | Change                                                                                    | Cost / trade-off                          |
+| --------- | -------------------------------- | ----------------------------------------------------------------------------------------- | ----------------------------------------- |
+| 50        | None                             | Single Node Socket.IO + in-memory rooms + Postgres                                        | Restart loses sockets                     |
+| 5,000     | Cross-process broadcast          | Redis pub/sub adapter; shared presence                                                    | Extra hop, eventual presence              |
+| 50,000    | Op log growth and fan-out        | Snapshot compaction; room-level batching (e.g. 20 ms window)                              | Slight latency increase                   |
+| 500,000   | Gateway connection count         | Multiple gateways behind LB with sticky routing or shared room map; partitioned op tables | Operational complexity                    |
+| 5,000,000 | Hot documents and global latency | Regional rooms, document sharding by ID, CRDT state served from cache                     | Cross-region collaboration becomes harder |
 
 We do not assign one process per document; rooms are cheap, but memory per active CRDT document is real and must be bounded with eviction.
 
 ## 11. Failure Scenarios and Reliability
 
-| Scenario | Handling |
-| --- | --- |
-| Duplicate op delivery | `opId` dedupe; CRDT merges are idempotent by design |
-| Out-of-order ops | CRDT converges regardless of order; version used only for replay gap detection |
-| Gateway crash | Clients reconnect and replay from last version |
-| Redis down | Room fan-out fails; document state still persists; degrade to single-node or pause |
-| DB write fails after broadcast | ACK with error; client retries; CRDT state already local so no loss |
-| Two users edit offline | CRDT merge on reconnect; no lock needed |
-| Snapshot corruption | Keep previous snapshots; verify checksums |
-| Unauthorized viewer | Membership check at socket upgrade and on every request |
+| Scenario                       | Handling                                                                           |
+| ------------------------------ | ---------------------------------------------------------------------------------- |
+| Duplicate op delivery          | `opId` dedupe; CRDT merges are idempotent by design                                |
+| Out-of-order ops               | CRDT converges regardless of order; version used only for replay gap detection     |
+| Gateway crash                  | Clients reconnect and replay from last version                                     |
+| Redis down                     | Room fan-out fails; document state still persists; degrade to single-node or pause |
+| DB write fails after broadcast | ACK with error; client retries; CRDT state already local so no loss                |
+| Two users edit offline         | CRDT merge on reconnect; no lock needed                                            |
+| Snapshot corruption            | Keep previous snapshots; verify checksums                                          |
+| Unauthorized viewer            | Membership check at socket upgrade and on every request                            |
 
 ## 12. Security Considerations
 
@@ -178,13 +182,13 @@ We do not assign one process per document; rooms are cheap, but memory per activ
 
 ## 14. Architecture Trade-offs
 
-| Decision | Alternative | When each wins |
-| --- | --- | --- |
-| CRDT | OT | CRDT handles offline and convergence; OT needs central transform but smaller state |
-| WebSocket | HTTP polling | WebSocket for low-latency collaboration; polling simpler for read-only docs |
-| Snapshot + log | Full state per edit | Log enables history; full state is simpler but large and conflict-prone |
-| Redis pub/sub | Direct node-to-node | Pub/sub scales to many nodes; direct is simpler with one process |
-| Batch ops | Send every keystroke | Batching cuts bandwidth; immediate send lowers latency |
+| Decision       | Alternative          | When each wins                                                                     |
+| -------------- | -------------------- | ---------------------------------------------------------------------------------- |
+| CRDT           | OT                   | CRDT handles offline and convergence; OT needs central transform but smaller state |
+| WebSocket      | HTTP polling         | WebSocket for low-latency collaboration; polling simpler for read-only docs        |
+| Snapshot + log | Full state per edit  | Log enables history; full state is simpler but large and conflict-prone            |
+| Redis pub/sub  | Direct node-to-node  | Pub/sub scales to many nodes; direct is simpler with one process                   |
+| Batch ops      | Send every keystroke | Batching cuts bandwidth; immediate send lowers latency                             |
 
 ## 15. Interview Follow-up Questions
 

@@ -17,22 +17,26 @@ Design a ticket booking system for concerts or trains: show seat availability, l
 ## 3. Requirements and Assumptions
 
 **Functional**
+
 - Browse events, view seat map with availability.
 - Hold seats for 10 minutes; confirm after payment; release on timeout.
 - Prevent one seat being sold twice.
 - Cancel with refund rules; show booking history.
 
 **Non-functional**
+
 - Zero overselling — correctness beats availability here.
 - Seat-map read p95 < 200 ms; hold p95 < 300 ms.
 - Handle 50× traffic spike when tickets go on sale.
 
 **Assumptions**
+
 - Events have 100–50,000 seats.
 - Payment provider is external and can be slow.
 - Users may retry or abandon.
 
 **Clarifying questions**
+
 1. Are seats individually numbered or general admission? → numbered.
 2. Can a user hold multiple seats? → yes, max 6.
 3. Is the 10-minute hold configurable per event? → yes.
@@ -130,14 +134,14 @@ flowchart LR
 
 ## 8. Detailed Component Design
 
-| Component | Responsibility |
-| --- | --- |
-| Booking API | Atomic hold with transaction; idempotency; confirm after payment |
-| PostgreSQL | Source of truth for seat state and bookings |
+| Component      | Responsibility                                                          |
+| -------------- | ----------------------------------------------------------------------- |
+| Booking API    | Atomic hold with transaction; idempotency; confirm after payment        |
+| PostgreSQL     | Source of truth for seat state and bookings                             |
 | Redis seat map | Cached read model with short TTL + version; invalidated on state change |
-| Expiry worker | Sweeps expired holds, releases seats atomically |
-| Payment worker | Creates payment intent, reconciles webhooks |
-| Nginx | Rate limit and virtual waiting room during sale |
+| Expiry worker  | Sweeps expired holds, releases seats atomically                         |
+| Payment worker | Creates payment intent, reconciles webhooks                             |
+| Nginx          | Rate limit and virtual waiting room during sale                         |
 
 **Cache rule:** seat-map reads may be 1–2 seconds stale, but the hold request must always check Postgres. Never decide availability from cache alone.
 
@@ -154,29 +158,29 @@ flowchart LR
 
 ## 10. Progressive Scaling Strategy
 
-| Users | Bottleneck | Change | Cost / trade-off |
-| --- | --- | --- | --- |
-| 50 | None | Single Node + Postgres transaction; synchronous hold | Fine for dozens of users |
-| 5,000 | Seat-map reads | Cache seat snapshot in Redis with 1 s TTL + version | Stale UI, mitigated by hold-time validation |
-| 50,000 | Contention on popular seats | Row-level locks + sorted updates; per-event Redis lock for baskets | Reduced throughput for that event only |
-| 500,000 | Flash-sale spike overwhelms API | Waiting room/queue at Nginx, rate limit, async hold requests; connection pooler | Users wait; fairness vs speed trade-off |
+| Users     | Bottleneck                      | Change                                                                                          | Cost / trade-off                              |
+| --------- | ------------------------------- | ----------------------------------------------------------------------------------------------- | --------------------------------------------- |
+| 50        | None                            | Single Node + Postgres transaction; synchronous hold                                            | Fine for dozens of users                      |
+| 5,000     | Seat-map reads                  | Cache seat snapshot in Redis with 1 s TTL + version                                             | Stale UI, mitigated by hold-time validation   |
+| 50,000    | Contention on popular seats     | Row-level locks + sorted updates; per-event Redis lock for baskets                              | Reduced throughput for that event only        |
+| 500,000   | Flash-sale spike overwhelms API | Waiting room/queue at Nginx, rate limit, async hold requests; connection pooler                 | Users wait; fairness vs speed trade-off       |
 | 5,000,000 | One DB cannot handle all events | Partition seats/holds by `event_id`; per-event shards; dedicated write path; mirror read models | Complex routing, cross-event reporting harder |
 
 Notice we do not shard at 50k users — contention is event-local, so per-event locking and a waiting room solve it far more cheaply than a distributed database.
 
 ## 11. Failure Scenarios and Reliability
 
-| Scenario | Handling |
-| --- | --- |
-| Two users pick the same seat | Conditional update; exactly one succeeds |
-| Duplicate hold request | Idempotency key returns the same hold |
-| Deadlock on multi-seat holds | Sort seat IDs before locking; short transaction |
-| Payment webhook arrives twice | `UNIQUE(payment_intent_id)` makes handler idempotent |
-| Payment succeeds but webhook lost | Reconciliation job queries provider for pending intents |
+| Scenario                          | Handling                                                                                                |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| Two users pick the same seat      | Conditional update; exactly one succeeds                                                                |
+| Duplicate hold request            | Idempotency key returns the same hold                                                                   |
+| Deadlock on multi-seat holds      | Sort seat IDs before locking; short transaction                                                         |
+| Payment webhook arrives twice     | `UNIQUE(payment_intent_id)` makes handler idempotent                                                    |
+| Payment succeeds but webhook lost | Reconciliation job queries provider for pending intents                                                 |
 | Hold expires while user is paying | Release only if still `held`; webhook may still confirm if provider allows — define the rule explicitly |
-| Worker backlog on expiry | Seats appear held longer; alert on oldest unprocessed hold |
-| DB failover mid-transaction | Transaction rolls back; client retries hold safely |
-| Oversell bug | Audit counter comparing seats sold vs payments; alerts stop sales |
+| Worker backlog on expiry          | Seats appear held longer; alert on oldest unprocessed hold                                              |
+| DB failover mid-transaction       | Transaction rolls back; client retries hold safely                                                      |
+| Oversell bug                      | Audit counter comparing seats sold vs payments; alerts stop sales                                       |
 
 ## 12. Security Considerations
 
@@ -196,13 +200,13 @@ Notice we do not shard at 50k users — contention is event-local, so per-event 
 
 ## 14. Architecture Trade-offs
 
-| Decision | Alternative | When each wins |
-| --- | --- | --- |
-| Short hold + expiry worker | Immediate sale | Holds improve UX; immediate sale removes expiry complexity |
-| Pessimistic row locks | Optimistic version check | Locks guarantee correctness under contention; optimistic is faster when conflicts are rare |
-| Per-event partition | Shard by user | Partitioning by event keeps a flash sale isolated |
-| Waiting room | Let everyone hit DB | Waiting room protects the system and improves perceived fairness |
-| Cached seat map | Always fresh | Fresh reads cost DB QPS; 1–2 s stale is acceptable if hold validates again |
+| Decision                   | Alternative              | When each wins                                                                             |
+| -------------------------- | ------------------------ | ------------------------------------------------------------------------------------------ |
+| Short hold + expiry worker | Immediate sale           | Holds improve UX; immediate sale removes expiry complexity                                 |
+| Pessimistic row locks      | Optimistic version check | Locks guarantee correctness under contention; optimistic is faster when conflicts are rare |
+| Per-event partition        | Shard by user            | Partitioning by event keeps a flash sale isolated                                          |
+| Waiting room               | Let everyone hit DB      | Waiting room protects the system and improves perceived fairness                           |
+| Cached seat map            | Always fresh             | Fresh reads cost DB QPS; 1–2 s stale is acceptable if hold validates again                 |
 
 ## 15. Interview Follow-up Questions
 

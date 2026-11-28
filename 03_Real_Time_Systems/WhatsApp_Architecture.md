@@ -17,22 +17,26 @@ Design a WhatsApp-style AI assistant: receive messages through the Meta WhatsApp
 ## 3. Requirements and Assumptions
 
 **Functional**
+
 - Webhook verification GET and message POST.
 - Store conversations/messages; generate AI replies via an OpenAI-compatible provider.
 - Dashboard lists conversations, shows messages live, toggles mode and sends manual replies.
 - Avoid duplicate replies on Meta retries.
 
 **Non-functional**
+
 - Webhook ack < 1 s (Meta retries after ~5 s).
 - AI reply within 10 s typical; graceful failure.
 - Realtime dashboard updates < 2 s.
 
 **Assumptions**
+
 - One WhatsApp business number; phone number is the conversation identity.
 - Mode is `agent` or `human`; no `turn_id` exists in the MVP schema.
 - Provider is external and may be slow or fail.
 
 **Clarifying questions**
+
 1. Is the reply mode per conversation or global? → per conversation.
 2. Should the AI see human messages in history? → yes.
 3. What happens if the provider fails? → leave for human or send a short fallback.
@@ -110,14 +114,14 @@ flowchart LR
 
 ## 8. Detailed Component Design
 
-| Component | Responsibility |
-| --- | --- |
-| Webhook route | Verify token, dedupe, persist, enqueue, respond fast |
-| Supabase Postgres | Conversations, messages, unique WhatsApp IDs |
-| Queue (production) | Decouple LLM latency from Meta's retry window |
-| AI worker | Load history, call LLM, validate reply, send via Graph API |
-| Mode toggle | Switch conversation between agent and human |
-| Realtime | Push inserts to dashboard without polling |
+| Component          | Responsibility                                             |
+| ------------------ | ---------------------------------------------------------- |
+| Webhook route      | Verify token, dedupe, persist, enqueue, respond fast       |
+| Supabase Postgres  | Conversations, messages, unique WhatsApp IDs               |
+| Queue (production) | Decouple LLM latency from Meta's retry window              |
+| AI worker          | Load history, call LLM, validate reply, send via Graph API |
+| Mode toggle        | Switch conversation between agent and human                |
+| Realtime           | Push inserts to dashboard without polling                  |
 
 **Provider credentials:** `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `OPENROUTER_API_KEY` server-only; `NEXT_PUBLIC_SUPABASE_ANON_KEY` public but protected by RLS.
 
@@ -135,28 +139,28 @@ flowchart LR
 
 ## 10. Progressive Scaling Strategy
 
-| Users | Bottleneck | Change | Cost / trade-off |
-| --- | --- | --- | --- |
-| 50 | None | Next.js route + Supabase + direct LLM call | Slow replies risk Meta retries |
-| 5,000 | 5-second retry window and slow LLM | Persist + enqueue + 200 immediately; worker calls LLM | Eventually consistent replies |
-| 50,000 | Provider rate limits; handoff races | Version column, priority lanes, circuit breaker, history summarization | More state, careful tests |
-| 500,000 | Serverless concurrency and DB connections | Dedicated worker service, connection pooler, Redis presence/mode cache | More infra, cache consistency |
-| 5,000,000 | Global throughput and multi-number routing | Regional workers, provider quotas, partitioned message tables, queue sharding | Complex ops, cost governance |
+| Users     | Bottleneck                                 | Change                                                                        | Cost / trade-off               |
+| --------- | ------------------------------------------ | ----------------------------------------------------------------------------- | ------------------------------ |
+| 50        | None                                       | Next.js route + Supabase + direct LLM call                                    | Slow replies risk Meta retries |
+| 5,000     | 5-second retry window and slow LLM         | Persist + enqueue + 200 immediately; worker calls LLM                         | Eventually consistent replies  |
+| 50,000    | Provider rate limits; handoff races        | Version column, priority lanes, circuit breaker, history summarization        | More state, careful tests      |
+| 500,000   | Serverless concurrency and DB connections  | Dedicated worker service, connection pooler, Redis presence/mode cache        | More infra, cache consistency  |
+| 5,000,000 | Global throughput and multi-number routing | Regional workers, provider quotas, partitioned message tables, queue sharding | Complex ops, cost governance   |
 
 We do not introduce Kafka at 5,000 users; a simple queue with one worker removes the retry problem.
 
 ## 11. Failure Scenarios and Reliability
 
-| Scenario | Handling |
-| --- | --- |
-| Meta retries delivery | `whatsapp_msg_id UNIQUE` prevents duplicate rows; reply idempotency key prevents duplicate sends |
-| Human takes over mid-AI-call | Version/mode re-check before send; stale reply becomes a suggestion |
-| OpenRouter timeout | Bounded retries with backoff, then fallback/human queue |
-| Out-of-order messages | Client sorts by sequence/time; replay from last seen ID |
-| Realtime disconnect | Client refetches `/messages` to fill the gap |
-| DB down | Fail 5xx so Meta retries; do not generate replies we cannot store |
-| Service-role key leak | Rotate immediately; restrict env access; never expose to client bundle |
-| Provider returns 429 | Circuit breaker + backoff; alert on sustained throttling |
+| Scenario                     | Handling                                                                                         |
+| ---------------------------- | ------------------------------------------------------------------------------------------------ |
+| Meta retries delivery        | `whatsapp_msg_id UNIQUE` prevents duplicate rows; reply idempotency key prevents duplicate sends |
+| Human takes over mid-AI-call | Version/mode re-check before send; stale reply becomes a suggestion                              |
+| OpenRouter timeout           | Bounded retries with backoff, then fallback/human queue                                          |
+| Out-of-order messages        | Client sorts by sequence/time; replay from last seen ID                                          |
+| Realtime disconnect          | Client refetches `/messages` to fill the gap                                                     |
+| DB down                      | Fail 5xx so Meta retries; do not generate replies we cannot store                                |
+| Service-role key leak        | Rotate immediately; restrict env access; never expose to client bundle                           |
+| Provider returns 429         | Circuit breaker + backoff; alert on sustained throttling                                         |
 
 ## 12. Security Considerations
 
@@ -175,13 +179,13 @@ We do not introduce Kafka at 5,000 users; a simple queue with one worker removes
 
 ## 14. Architecture Trade-offs
 
-| Decision | Alternative | When each wins |
-| --- | --- | --- |
-| Queue + async LLM | Inline LLM in webhook | Async protects the 5-second window; inline is simpler for demos |
-| Unique message ID | In-memory dedupe | DB constraint survives restarts and serverless instances |
-| Version re-check | Distributed lock | Version is cheap across an async await; locks are awkward serverless |
-| Realtime via Supabase | Polling | Push is responsive; polling is simpler at tiny scale |
-| Cloud LLM | Local model | Cloud is reliable; local offers privacy but needs hardware ops |
+| Decision              | Alternative           | When each wins                                                       |
+| --------------------- | --------------------- | -------------------------------------------------------------------- |
+| Queue + async LLM     | Inline LLM in webhook | Async protects the 5-second window; inline is simpler for demos      |
+| Unique message ID     | In-memory dedupe      | DB constraint survives restarts and serverless instances             |
+| Version re-check      | Distributed lock      | Version is cheap across an async await; locks are awkward serverless |
+| Realtime via Supabase | Polling               | Push is responsive; polling is simpler at tiny scale                 |
+| Cloud LLM             | Local model           | Cloud is reliable; local offers privacy but needs hardware ops       |
 
 ## 15. Interview Follow-up Questions
 

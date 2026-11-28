@@ -17,22 +17,26 @@ Design a service that takes a long URL and returns a short alias such as `sho.rt
 ## 3. Requirements and Assumptions
 
 **Functional**
+
 - `POST /urls` → create a short code for a long URL.
 - `GET /{code}` → 301/302 redirect to the original URL.
 - Optional custom alias, TTL and per-link click count.
 - Delete a link; reject invalid or malicious destinations.
 
 **Non-functional**
+
 - Redirect p95 < 100 ms; creation p95 < 200 ms.
 - Availability 99.9%+; a redirect must never be slower than a database round trip at MVP scale.
 - Codes must be unpredictable enough that users cannot enumerate private links.
 
 **Assumptions and constraints**
+
 - 7 characters from `[A-Za-z0-9]` gives 62^7 ≈ 3.5 × 10^12 codes — ample.
 - A code is immutable once issued; analytics are appended, not overwritten.
 - We do not support editing the destination in v1 (simplifies caching).
 
 **Clarifying questions**
+
 1. Should redirects be permanent (301, cached by browsers) or temporary (302)? → 302 for analytics and revocation.
 2. Does an anonymous user need analytics? → no, only authenticated owners.
 3. What is the expected link lifetime and abuse threat model?
@@ -42,14 +46,14 @@ Design a service that takes a long URL and returns a short alias such as `sho.rt
 
 Worked example at 5,000 daily active users:
 
-| Metric | Calculation | Value |
-| --- | --- | --- |
-| Link creations | 5,000 × 0.2/day | 1,000/day ≈ 0.012/s |
-| Redirects | 5,000 × 20/day | 100,000/day ≈ 1.2/s average, ~6/s peak |
-| Read:write ratio | 100,000 : 1,000 | 100:1 |
-| Row size | URL ~100 B + metadata ~100 B | ~200 B |
-| 1-year storage | 365,000 × 200 B | ~73 MB + indexes |
-| Bandwidth | 6/s × 100 B response | negligible (< 10 KB/s) |
+| Metric           | Calculation                  | Value                                  |
+| ---------------- | ---------------------------- | -------------------------------------- |
+| Link creations   | 5,000 × 0.2/day              | 1,000/day ≈ 0.012/s                    |
+| Redirects        | 5,000 × 20/day               | 100,000/day ≈ 1.2/s average, ~6/s peak |
+| Read:write ratio | 100,000 : 1,000              | 100:1                                  |
+| Row size         | URL ~100 B + metadata ~100 B | ~200 B                                 |
+| 1-year storage   | 365,000 × 200 B              | ~73 MB + indexes                       |
+| Bandwidth        | 6/s × 100 B response         | negligible (< 10 KB/s)                 |
 
 At 5 million users with the same behaviour: ~1,200 redirects/s average, ~6,000/s peak, ~365,000 creations/day, ~73 GB/year of raw link data. **The bottleneck is redirect read throughput, not storage.** That single fact drives caching, not sharding.
 
@@ -128,15 +132,15 @@ flowchart LR
 
 ## 8. Detailed Component Design
 
-| Component | Responsibility |
-| --- | --- |
-| Nginx | TLS, rate limiting, request routing, static error pages |
-| API service | Validate URL, enforce auth, generate code, write DB, invalidate cache |
-| Code generator | `base62(random_43_bits)`; retry on unique-constraint collision |
-| PostgreSQL | Authoritative link rows and click events |
-| Redis | Cache `code → long_url` with TTL; short dedupe of creation requests |
-| Analytics worker | Batch click writes; aggregate counters |
-| CDN | Optional: cache 302 responses for public links (trade off analytics accuracy) |
+| Component        | Responsibility                                                                |
+| ---------------- | ----------------------------------------------------------------------------- |
+| Nginx            | TLS, rate limiting, request routing, static error pages                       |
+| API service      | Validate URL, enforce auth, generate code, write DB, invalidate cache         |
+| Code generator   | `base62(random_43_bits)`; retry on unique-constraint collision                |
+| PostgreSQL       | Authoritative link rows and click events                                      |
+| Redis            | Cache `code → long_url` with TTL; short dedupe of creation requests           |
+| Analytics worker | Batch click writes; aggregate counters                                        |
+| CDN              | Optional: cache 302 responses for public links (trade off analytics accuracy) |
 
 **Code generation:** `crypto.randomBytes(6).toString('base64url').slice(0,7)` in Node, or `secrets.token_urlsafe(6)` in Python. Random is better than auto-increment because sequential codes are enumerable.
 
@@ -150,28 +154,28 @@ flowchart LR
 
 ## 10. Progressive Scaling Strategy
 
-| Users | Bottleneck | Change | New cost / trade-off |
-| --- | --- | --- | --- |
-| 50 | None | Single Node/Express or FastAPI + PostgreSQL + Docker Compose | Single point of failure |
-| 5,000 | Redirects add DB load | Add Redis cache-aside for `code → URL`; 60–300 s jittered TTL | Stale reads after delete unless explicitly invalidated |
-| 50,000 | Click writes compete with reads | Move click tracking to a queue + batching worker | Clicks become eventually consistent |
-| 500,000 | One API box saturated | 2–4 stateless API instances behind Nginx/ALB; Postgres connection pooler (PgBouncer) | More deploys, need shared Redis |
-| 5,000,000 | DB read replicas exhausted; global latency | Read replicas for analytics, regional Redis/CDN, partition `clicks` by month | Operational complexity, replica lag, multi-region consistency |
+| Users     | Bottleneck                                 | Change                                                                               | New cost / trade-off                                          |
+| --------- | ------------------------------------------ | ------------------------------------------------------------------------------------ | ------------------------------------------------------------- |
+| 50        | None                                       | Single Node/Express or FastAPI + PostgreSQL + Docker Compose                         | Single point of failure                                       |
+| 5,000     | Redirects add DB load                      | Add Redis cache-aside for `code → URL`; 60–300 s jittered TTL                        | Stale reads after delete unless explicitly invalidated        |
+| 50,000    | Click writes compete with reads            | Move click tracking to a queue + batching worker                                     | Clicks become eventually consistent                           |
+| 500,000   | One API box saturated                      | 2–4 stateless API instances behind Nginx/ALB; Postgres connection pooler (PgBouncer) | More deploys, need shared Redis                               |
+| 5,000,000 | DB read replicas exhausted; global latency | Read replicas for analytics, regional Redis/CDN, partition `clicks` by month         | Operational complexity, replica lag, multi-region consistency |
 
 Notice we never shard `links`: 5M users × 0.2 links/day for a year is tens of millions of small rows, well within one well-indexed Postgres instance. Sharding would add routing complexity with no measured benefit.
 
 ## 11. Failure Scenarios and Reliability
 
-| Scenario | Handling |
-| --- | --- |
-| Duplicate create request | Idempotency key from client; `INSERT ... ON CONFLICT DO NOTHING` then read existing row |
-| Code collision | Retry with a fresh random code; unique index is the final authority |
-| Cache miss storm on a hot link | Single-flight lock or `SETNX` rebuild; jittered TTL to avoid simultaneous expiry |
-| Redis down | Fall through to PostgreSQL; accept higher latency, stay correct |
-| DB down | Serve cached hits, fail writes with 503; never invent a redirect |
-| Queue backlog | Consumer lag alert; batch larger; drop/sample analytics clicks but never lose link data |
-| Retry storm from clients | 429 + `Retry-After`, exponential backoff with jitter |
-| Malicious destination | Allowlist schemes, block private IP ranges, require HTTPS, report abuse endpoint |
+| Scenario                       | Handling                                                                                |
+| ------------------------------ | --------------------------------------------------------------------------------------- |
+| Duplicate create request       | Idempotency key from client; `INSERT ... ON CONFLICT DO NOTHING` then read existing row |
+| Code collision                 | Retry with a fresh random code; unique index is the final authority                     |
+| Cache miss storm on a hot link | Single-flight lock or `SETNX` rebuild; jittered TTL to avoid simultaneous expiry        |
+| Redis down                     | Fall through to PostgreSQL; accept higher latency, stay correct                         |
+| DB down                        | Serve cached hits, fail writes with 503; never invent a redirect                        |
+| Queue backlog                  | Consumer lag alert; batch larger; drop/sample analytics clicks but never lose link data |
+| Retry storm from clients       | 429 + `Retry-After`, exponential backoff with jitter                                    |
+| Malicious destination          | Allowlist schemes, block private IP ranges, require HTTPS, report abuse endpoint        |
 
 ## 12. Security Considerations
 
@@ -190,13 +194,13 @@ Notice we never shard `links`: 5M users × 0.2 links/day for a year is tens of m
 
 ## 14. Architecture Trade-offs
 
-| Decision | Alternative | When each wins |
-| --- | --- | --- |
-| Random base62 code | Hash of URL + ID | Random is unguessable; hash needs a collision strategy and leaks URL relationships |
-| 302 redirect | 301 | 301 is faster but unrevocable and unmeasurable |
-| Redis cache | No cache, fast DB | Cache wins above ~100 reads/s per key set; tiny internal tools do not need it |
-| Queue analytics | Sync write | Sync is simpler and correct immediately; queue wins when writes compete with reads |
-| Postgres only | MongoDB | Relational fits unique constraints and analytics; document store wins for flexible metadata |
+| Decision           | Alternative       | When each wins                                                                              |
+| ------------------ | ----------------- | ------------------------------------------------------------------------------------------- |
+| Random base62 code | Hash of URL + ID  | Random is unguessable; hash needs a collision strategy and leaks URL relationships          |
+| 302 redirect       | 301               | 301 is faster but unrevocable and unmeasurable                                              |
+| Redis cache        | No cache, fast DB | Cache wins above ~100 reads/s per key set; tiny internal tools do not need it               |
+| Queue analytics    | Sync write        | Sync is simpler and correct immediately; queue wins when writes compete with reads          |
+| Postgres only      | MongoDB           | Relational fits unique constraints and analytics; document store wins for flexible metadata |
 
 ## 15. Interview Follow-up Questions
 

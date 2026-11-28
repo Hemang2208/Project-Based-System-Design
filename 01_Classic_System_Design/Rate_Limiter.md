@@ -17,22 +17,26 @@ Design a rate limiter that protects an API from abuse and overload: allow N requ
 ## 3. Requirements and Assumptions
 
 **Functional**
+
 - Identify a caller by API key/token, user ID or IP.
 - Apply different limits per tier (free 60/min, pro 600/min).
 - Return `429` + `Retry-After`, optionally `X-RateLimit-Remaining`.
 - Support a global limit and a per-tenant limit.
 
 **Non-functional**
+
 - Check must add < 2 ms at p99; it sits in the request hot path.
 - Fail-open for internal APIs (availability wins); fail-closed for billing/payment endpoints.
 - Config changes should take effect in seconds, not after a redeploy.
 
 **Assumptions**
+
 - A check costs one Redis round trip (< 1 ms same-AZ).
 - Identifiers are untrusted strings; hash them before using as keys.
 - We do not need perfect accounting; ±1% is acceptable.
 
 **Clarifying questions**
+
 1. Is the limit per process, per node or global across the fleet? → global.
 2. Should rejected requests consume quota? → usually no.
 3. Do we need burst allowance? → yes, token bucket.
@@ -117,22 +121,22 @@ flowchart LR
 
 ## 8. Detailed Component Design
 
-| Component | Responsibility |
-| --- | --- |
-| Nginx edge | Cheap IP-based coarse limit; blocks obvious floods before app |
-| Gateway middleware | Authenticates, resolves tier, runs Redis Lua check, sets headers |
-| Redis | Atomic counters/token buckets with TTL; hashes identifier keys |
-| PostgreSQL | Source of truth for policies and tier assignments |
-| Admin API | Updates policies, bumps version, invalidates gateway policy cache |
+| Component          | Responsibility                                                    |
+| ------------------ | ----------------------------------------------------------------- |
+| Nginx edge         | Cheap IP-based coarse limit; blocks obvious floods before app     |
+| Gateway middleware | Authenticates, resolves tier, runs Redis Lua check, sets headers  |
+| Redis              | Atomic counters/token buckets with TTL; hashes identifier keys    |
+| PostgreSQL         | Source of truth for policies and tier assignments                 |
+| Admin API          | Updates policies, bumps version, invalidates gateway policy cache |
 
 **Algorithm comparison**
 
-| Algorithm | Memory | Burst | Boundary artefact |
-| --- | --- | --- | --- |
-| Fixed window | 1 counter/key | Poor | 2× allowed at window edge |
-| Sliding log | N timestamps/key | Exact | Expensive memory |
-| Sliding counter | 2 counters | Good | Approximate, cheap — good default |
-| Token bucket | 2 fields | Excellent | Standard for APIs |
+| Algorithm       | Memory           | Burst     | Boundary artefact                 |
+| --------------- | ---------------- | --------- | --------------------------------- |
+| Fixed window    | 1 counter/key    | Poor      | 2× allowed at window edge         |
+| Sliding log     | N timestamps/key | Exact     | Expensive memory                  |
+| Sliding counter | 2 counters       | Good      | Approximate, cheap — good default |
+| Token bucket    | 2 fields         | Excellent | Standard for APIs                 |
 
 ## 9. End-to-End Data Flow
 
@@ -146,28 +150,28 @@ flowchart LR
 
 ## 10. Progressive Scaling Strategy
 
-| Users | Bottleneck | Change | Cost / trade-off |
-| --- | --- | --- | --- |
-| 50 | None | In-process token bucket dict + mutex/async lock | Resets on restart, per-process only |
-| 5,000 | Multiple processes disagree | Single Redis + Lua atomic script | One extra network hop per request |
-| 50,000 | Redis CPU on every request | Edge coarse limit in Nginx; policy cached in gateway | Two layers of limits, more config |
-| 500,000 | Redis single node approaching limits | Redis cluster by hash of identifier; local token bucket with small refill | Slight over-admission, harder debugging |
-| 5,000,000 | Global consistency too expensive | Regional buckets + local pre-approval, reconcile asynchronously | Limits become approximate; accept ±1–2% |
+| Users     | Bottleneck                           | Change                                                                    | Cost / trade-off                        |
+| --------- | ------------------------------------ | ------------------------------------------------------------------------- | --------------------------------------- |
+| 50        | None                                 | In-process token bucket dict + mutex/async lock                           | Resets on restart, per-process only     |
+| 5,000     | Multiple processes disagree          | Single Redis + Lua atomic script                                          | One extra network hop per request       |
+| 50,000    | Redis CPU on every request           | Edge coarse limit in Nginx; policy cached in gateway                      | Two layers of limits, more config       |
+| 500,000   | Redis single node approaching limits | Redis cluster by hash of identifier; local token bucket with small refill | Slight over-admission, harder debugging |
+| 5,000,000 | Global consistency too expensive     | Regional buckets + local pre-approval, reconcile asynchronously           | Limits become approximate; accept ±1–2% |
 
 At no point do we store rate-limit data in PostgreSQL on the hot path — its write volume and latency make it the wrong tool.
 
 ## 11. Failure Scenarios and Reliability
 
-| Scenario | Handling |
-| --- | --- |
-| Redis timeout | Fail-open for read APIs, fail-closed for payment; track `limiter_degraded` metric |
-| Concurrent requests | Lua/atomic script prevents double-spend of tokens |
-| Clock skew between nodes | Use Redis `TIME` inside Lua rather than app clocks |
-| Retry storms | `Retry-After` + jittered client backoff; add a secondary 429 budget |
-| Hot key (one big tenant) | Hash with a random shard suffix and sum counters, or local pre-approval |
-| Policy cache stale | Version number + short TTL; explicit invalidation on admin change |
-| Identifier spoofing via X-Forwarded-For | Only trust headers from known proxy; otherwise use socket IP |
-| Memory growth | TTL every key; cap identifier length; hash long IDs |
+| Scenario                                | Handling                                                                          |
+| --------------------------------------- | --------------------------------------------------------------------------------- |
+| Redis timeout                           | Fail-open for read APIs, fail-closed for payment; track `limiter_degraded` metric |
+| Concurrent requests                     | Lua/atomic script prevents double-spend of tokens                                 |
+| Clock skew between nodes                | Use Redis `TIME` inside Lua rather than app clocks                                |
+| Retry storms                            | `Retry-After` + jittered client backoff; add a secondary 429 budget               |
+| Hot key (one big tenant)                | Hash with a random shard suffix and sum counters, or local pre-approval           |
+| Policy cache stale                      | Version number + short TTL; explicit invalidation on admin change                 |
+| Identifier spoofing via X-Forwarded-For | Only trust headers from known proxy; otherwise use socket IP                      |
+| Memory growth                           | TTL every key; cap identifier length; hash long IDs                               |
 
 ## 12. Security Considerations
 
@@ -186,13 +190,13 @@ At no point do we store rate-limit data in PostgreSQL on the hot path — its wr
 
 ## 14. Architecture Trade-offs
 
-| Decision | Alternative | When each wins |
-| --- | --- | --- |
-| Token bucket | Fixed window | Token bucket handles bursts; fixed window is 2 lines of code for tiny tools |
-| Redis Lua | App-side compare-and-set | Lua is atomic and one round trip; app logic risks races |
-| Fail-open | Fail-closed | Availability vs protection; choose per endpoint |
-| Edge + app limits | App only | Edge stops floods cheaply; app needed for authenticated tiers |
-| Approximate regional | Strict global | Strict needs a round trip; regional wins at global scale where ±2% is fine |
+| Decision             | Alternative              | When each wins                                                              |
+| -------------------- | ------------------------ | --------------------------------------------------------------------------- |
+| Token bucket         | Fixed window             | Token bucket handles bursts; fixed window is 2 lines of code for tiny tools |
+| Redis Lua            | App-side compare-and-set | Lua is atomic and one round trip; app logic risks races                     |
+| Fail-open            | Fail-closed              | Availability vs protection; choose per endpoint                             |
+| Edge + app limits    | App only                 | Edge stops floods cheaply; app needed for authenticated tiers               |
+| Approximate regional | Strict global            | Strict needs a round trip; regional wins at global scale where ±2% is fine  |
 
 ## 15. Interview Follow-up Questions
 

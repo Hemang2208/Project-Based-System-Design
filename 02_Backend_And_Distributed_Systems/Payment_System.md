@@ -17,22 +17,26 @@ Design a payment service that creates payment intents, records transactions, pro
 ## 3. Requirements and Assumptions
 
 **Functional**
+
 - Create payment intent for an order; confirm success via provider webhook.
 - Record ledger entries (money in/out), refunds and disputes.
 - Expose payment status and history; support idempotent retries.
 - Daily reconciliation job against provider transactions.
 
 **Non-functional**
+
 - Never double-charge; correctness strictly more important than availability.
 - Payment creation p95 < 500 ms; webhook processing < 1 s.
 - Audit trail immutable and retained for years.
 
 **Assumptions**
+
 - External PSP (Stripe/Razorpay) hosts checkout; we never store card numbers.
 - Webhooks are signed and can be duplicated or delayed.
 - Amounts stored as integer minor units (cents/paise), never floats.
 
 **Clarifying questions**
+
 1. Which payment methods and currencies? → card + UPI, INR/USD, integer minor units.
 2. Is capture automatic or manual? → automatic for MVP.
 3. Refund policy and partial refunds? → support partial.
@@ -122,14 +126,14 @@ flowchart LR
 
 ## 8. Detailed Component Design
 
-| Component | Responsibility |
-| --- | --- |
-| Payment API | Validate amount/server-side price, create intent with idempotency key |
-| PostgreSQL | Append-only ledger and authoritative status |
-| Redis | Short-lived idempotency cache for fast duplicate detection (DB is final) |
-| Webhook receiver | Verify signature, dedupe by event ID, enqueue, 200 fast |
-| Event worker | Apply webhook to ledger in one transaction, idempotently |
-| Reconciliation job | Compare platform ledger with PSP report daily; raise discrepancies |
+| Component          | Responsibility                                                           |
+| ------------------ | ------------------------------------------------------------------------ |
+| Payment API        | Validate amount/server-side price, create intent with idempotency key    |
+| PostgreSQL         | Append-only ledger and authoritative status                              |
+| Redis              | Short-lived idempotency cache for fast duplicate detection (DB is final) |
+| Webhook receiver   | Verify signature, dedupe by event ID, enqueue, 200 fast                  |
+| Event worker       | Apply webhook to ledger in one transaction, idempotently                 |
+| Reconciliation job | Compare platform ledger with PSP report daily; raise discrepancies       |
 
 **Amount rule:** compute price from server-side catalogue; never trust a client-supplied amount.
 
@@ -146,29 +150,29 @@ flowchart LR
 
 ## 10. Progressive Scaling Strategy
 
-| Users | Bottleneck | Change | Cost / trade-off |
-| --- | --- | --- | --- |
-| 50 | None | Single API + Postgres + direct PSP calls | No HA, manual reconciliation |
-| 5,000 | Webhook retries duplicate work | Signed webhook + unique event ID + queue | Eventual status updates |
-| 50,000 | Burst webhooks and slow PSP calls | Separate webhook lane + workers; read replicas for status queries | Minor lag, more infra |
-| 500,000 | Multiple PSPs / currencies | Provider abstraction, partition ledger by year, automated reconciliation | Accounting complexity |
-| 5,000,000 | Ledger volume and audit queries | Partition by month, archive to object storage, read replicas/warehouse for reporting | Compliance cost, reporting lag |
+| Users     | Bottleneck                        | Change                                                                               | Cost / trade-off               |
+| --------- | --------------------------------- | ------------------------------------------------------------------------------------ | ------------------------------ |
+| 50        | None                              | Single API + Postgres + direct PSP calls                                             | No HA, manual reconciliation   |
+| 5,000     | Webhook retries duplicate work    | Signed webhook + unique event ID + queue                                             | Eventual status updates        |
+| 50,000    | Burst webhooks and slow PSP calls | Separate webhook lane + workers; read replicas for status queries                    | Minor lag, more infra          |
+| 500,000   | Multiple PSPs / currencies        | Provider abstraction, partition ledger by year, automated reconciliation             | Accounting complexity          |
+| 5,000,000 | Ledger volume and audit queries   | Partition by month, archive to object storage, read replicas/warehouse for reporting | Compliance cost, reporting lag |
 
 We never shard the ledger by user: financial integrity is easier to defend in one strongly consistent database with partitions than across shards.
 
 ## 11. Failure Scenarios and Reliability
 
-| Scenario | Handling |
-| --- | --- |
-| Client retries create intent | Idempotency key returns the same intent |
-| Duplicate webhook | `processed_webhooks` PK + ledger provider_ref unique |
-| Webhook arrives before API finishes create | Worker waits/retries until intent row exists; never drop the event |
-| PSP timeout after charging | Do not assume failure; reconcile by provider reference before creating a new intent |
-| Worker crash after ledger insert before ACK | Idempotent worker replays safely |
-| Refund replayed | Unique refund idempotency key + negative ledger entry guard |
-| Amount mismatch in webhook | Verify against intent; alert and quarantine |
-| DB down | Fail closed for payments; let PSP/webhook retries wait |
-| Dispute/chargeback | Separate ledger type; adjust status; audit |
+| Scenario                                    | Handling                                                                            |
+| ------------------------------------------- | ----------------------------------------------------------------------------------- |
+| Client retries create intent                | Idempotency key returns the same intent                                             |
+| Duplicate webhook                           | `processed_webhooks` PK + ledger provider_ref unique                                |
+| Webhook arrives before API finishes create  | Worker waits/retries until intent row exists; never drop the event                  |
+| PSP timeout after charging                  | Do not assume failure; reconcile by provider reference before creating a new intent |
+| Worker crash after ledger insert before ACK | Idempotent worker replays safely                                                    |
+| Refund replayed                             | Unique refund idempotency key + negative ledger entry guard                         |
+| Amount mismatch in webhook                  | Verify against intent; alert and quarantine                                         |
+| DB down                                     | Fail closed for payments; let PSP/webhook retries wait                              |
+| Dispute/chargeback                          | Separate ledger type; adjust status; audit                                          |
 
 ## 12. Security Considerations
 
@@ -188,13 +192,13 @@ We never shard the ledger by user: financial integrity is easier to defend in on
 
 ## 14. Architecture Trade-offs
 
-| Decision | Alternative | When each wins |
-| --- | --- | --- |
-| PSP-hosted checkout | Store cards ourselves | PSP reduces compliance hugely; self-handling only for very specific needs |
-| Webhook + reconcile | Poll PSP after every payment | Webhook is fast; polling is a necessary safety net, not the primary path |
-| Append-only ledger | Update balance column | Ledger is auditable; balance column is fast but must be derived/protected |
-| Integer minor units | Decimal/float | Integer avoids rounding bugs; decimals are okay with strict libraries |
-| Single Postgres | Distributed DB | Strong consistency and audit beat horizontal scale at these volumes |
+| Decision            | Alternative                  | When each wins                                                            |
+| ------------------- | ---------------------------- | ------------------------------------------------------------------------- |
+| PSP-hosted checkout | Store cards ourselves        | PSP reduces compliance hugely; self-handling only for very specific needs |
+| Webhook + reconcile | Poll PSP after every payment | Webhook is fast; polling is a necessary safety net, not the primary path  |
+| Append-only ledger  | Update balance column        | Ledger is auditable; balance column is fast but must be derived/protected |
+| Integer minor units | Decimal/float                | Integer avoids rounding bugs; decimals are okay with strict libraries     |
+| Single Postgres     | Distributed DB               | Strong consistency and audit beat horizontal scale at these volumes       |
 
 ## 15. Interview Follow-up Questions
 

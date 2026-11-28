@@ -12,26 +12,30 @@ Design a caching layer for a read-heavy API: reduce database load and latency, k
 - TTL strategy, jitter, invalidation on writes and stale-while-revalidate.
 - Stampede/hot-key handling with single-flight locks or probabilistic early expiration.
 - Eviction policies (LRU/LFU) and memory sizing.
-- Knowing when *not* to cache (high write volume, strong consistency requirements).
+- Knowing when _not_ to cache (high write volume, strong consistency requirements).
 
 ## 3. Requirements and Assumptions
 
 **Functional**
+
 - Cache read results for hot endpoints; invalidate on related writes.
 - Support per-key TTL and versioned keys.
 - Expose hit ratio and eviction metrics.
 
 **Non-functional**
+
 - Cache lookup < 1 ms; DB avoided on hit.
 - Never serve cross-tenant data.
 - Correctness must not depend on cache availability.
 
 **Assumptions**
+
 - Read:write ratio ≥ 10:1 for cached resources.
 - Redis is the cache; PostgreSQL is authoritative.
 - Accept staleness of a few seconds for most resources.
 
 **Clarifying questions**
+
 1. What staleness is acceptable? → seconds for lists, near-zero for balances.
 2. Are keys tenant-scoped? → always.
 3. Is the workload read-heavy? → yes; otherwise skip caching.
@@ -99,13 +103,13 @@ flowchart LR
 
 ## 8. Detailed Component Design
 
-| Component | Responsibility |
-| --- | --- |
-| Browser/CDN | Cache static and public GETs; zero app involvement |
+| Component     | Responsibility                                                           |
+| ------------- | ------------------------------------------------------------------------ |
+| Browser/CDN   | Cache static and public GETs; zero app involvement                       |
 | L1 in-process | Tiny, short TTL (seconds) for extremely hot immutable data; per-instance |
-| Redis L2 | Shared cache with TTL, versioned keys, pub/sub invalidation |
-| PostgreSQL | Authoritative data; version column |
-| Invalidator | Consumes events and deletes/refresh affected keys |
+| Redis L2      | Shared cache with TTL, versioned keys, pub/sub invalidation              |
+| PostgreSQL    | Authoritative data; version column                                       |
+| Invalidator   | Consumes events and deletes/refresh affected keys                        |
 
 **Cache-aside pseudocode:**
 
@@ -132,29 +136,29 @@ return row
 
 ## 10. Progressive Scaling Strategy
 
-| Users | Bottleneck | Change | Cost / trade-off |
-| --- | --- | --- | --- |
-| 50 | None | No cache; DB is fast enough | Acceptable — say this explicitly |
-| 5,000 | Occasional slow list queries | Add Redis cache-aside for top endpoints, 60 s TTL | Invalidation needed |
-| 50,000 | Hot keys cause stampede | Single-flight lock + jittered TTL; L1 for immutable config | Slightly stale reads |
-| 500,000 | Invalidation storms and memory growth | Event-based invalidation, versioned keys, LRU with maxmemory | More infra, cache-miss spikes on deploy |
-| 5,000,000 | Cross-region latency | Regional Redis replicas, CDN for public reads, local L1 | Eventual consistency, cache warm-up complexity |
+| Users     | Bottleneck                            | Change                                                       | Cost / trade-off                               |
+| --------- | ------------------------------------- | ------------------------------------------------------------ | ---------------------------------------------- |
+| 50        | None                                  | No cache; DB is fast enough                                  | Acceptable — say this explicitly               |
+| 5,000     | Occasional slow list queries          | Add Redis cache-aside for top endpoints, 60 s TTL            | Invalidation needed                            |
+| 50,000    | Hot keys cause stampede               | Single-flight lock + jittered TTL; L1 for immutable config   | Slightly stale reads                           |
+| 500,000   | Invalidation storms and memory growth | Event-based invalidation, versioned keys, LRU with maxmemory | More infra, cache-miss spikes on deploy        |
+| 5,000,000 | Cross-region latency                  | Regional Redis replicas, CDN for public reads, local L1      | Eventual consistency, cache warm-up complexity |
 
 We do not add a cache at 50 users just because caching is a popular interview topic; there is no bottleneck to solve.
 
 ## 11. Failure Scenarios and Reliability
 
-| Scenario | Handling |
-| --- | --- |
-| Cache miss storm after restart | Single-flight + warm-up job for top keys; jittered TTL |
-| Hot key at 10k RPS | L1 cache + request coalescing; do not shard a single key |
-| Stale data after write | Versioned keys + event invalidation; short TTL as backstop |
-| Redis down | Fall through to DB; enable circuit breaker to avoid hammering a dead cache |
-| Cross-tenant leak | Tenant ID mandatory in key; tests that run two tenants with identical resource IDs |
-| Cache penetration (non-existent keys) | Negative caching with short TTL or a Bloom filter |
-| Cache avalanche | Jitter TTLs; stagger scheduled refreshes |
-| Memory full | `maxmemory-policy allkeys-lru`; eviction metrics; key-size limits |
-| Serialization error | Fail open to DB and alert; never return corrupt data |
+| Scenario                              | Handling                                                                           |
+| ------------------------------------- | ---------------------------------------------------------------------------------- |
+| Cache miss storm after restart        | Single-flight + warm-up job for top keys; jittered TTL                             |
+| Hot key at 10k RPS                    | L1 cache + request coalescing; do not shard a single key                           |
+| Stale data after write                | Versioned keys + event invalidation; short TTL as backstop                         |
+| Redis down                            | Fall through to DB; enable circuit breaker to avoid hammering a dead cache         |
+| Cross-tenant leak                     | Tenant ID mandatory in key; tests that run two tenants with identical resource IDs |
+| Cache penetration (non-existent keys) | Negative caching with short TTL or a Bloom filter                                  |
+| Cache avalanche                       | Jitter TTLs; stagger scheduled refreshes                                           |
+| Memory full                           | `maxmemory-policy allkeys-lru`; eviction metrics; key-size limits                  |
+| Serialization error                   | Fail open to DB and alert; never return corrupt data                               |
 
 ## 12. Security Considerations
 
@@ -173,17 +177,17 @@ We do not add a cache at 50 users just because caching is a popular interview to
 
 ## 14. Architecture Trade-offs
 
-| Decision | Alternative | When each wins |
-| --- | --- | --- |
-| Cache-aside | Read-through | Cache-aside is simple and resilient; read-through centralises logic in a proxy |
-| Short TTL | Event invalidation | TTL is simple but stale; events are fresh but need reliability |
-| Redis | In-process only | Redis is shared and consistent across instances; in-process is faster but per-node |
-| Single-flight | Accept duplicate DB reads | Lock adds complexity; fine when DB QPS is low |
-| No cache | Cache everything | No cache is correct when writes dominate or data must be exact |
+| Decision      | Alternative               | When each wins                                                                     |
+| ------------- | ------------------------- | ---------------------------------------------------------------------------------- |
+| Cache-aside   | Read-through              | Cache-aside is simple and resilient; read-through centralises logic in a proxy     |
+| Short TTL     | Event invalidation        | TTL is simple but stale; events are fresh but need reliability                     |
+| Redis         | In-process only           | Redis is shared and consistent across instances; in-process is faster but per-node |
+| Single-flight | Accept duplicate DB reads | Lock adds complexity; fine when DB QPS is low                                      |
+| No cache      | Cache everything          | No cache is correct when writes dominate or data must be exact                     |
 
 ## 15. Interview Follow-up Questions
 
-1. When would you *not* add a cache, even at 50,000 users?
+1. When would you _not_ add a cache, even at 50,000 users?
 2. Explain stampede vs penetration vs avalanche and one fix for each.
 3. How do you invalidate cache after a DB write without a distributed transaction?
 4. What does a Bloom filter buy you, and what are its false-positive/deletion limits?

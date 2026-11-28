@@ -17,22 +17,26 @@ Design an inbound webhook service that receives events from GitHub, Meta, Stripe
 ## 3. Requirements and Assumptions
 
 **Functional**
+
 - `GET` verification challenge for providers like Meta.
 - `POST` event receiver with signature verification.
 - Persist raw event, dedupe, enqueue for processing, return `202`.
 - Replay an event for debugging; expose delivery status.
 
 **Non-functional**
+
 - Acknowledge p95 < 200 ms even if processing takes 15 s.
 - Zero silent event loss; at-least-once processing with idempotent handlers.
 - Support 10+ providers with different schemas.
 
 **Assumptions**
+
 - Providers retry with the same delivery ID on failure.
 - Payloads may arrive out of order and more than once.
 - Signing secrets are stored server-side and rotatable.
 
 **Clarifying questions**
+
 1. Does the provider send a stable delivery ID? → yes for GitHub/Meta/Stripe.
 2. Is ordering guaranteed? → no; design for it.
 3. What is the retry window? → GitHub/Meta ~ minutes; Stripe up to days.
@@ -111,15 +115,15 @@ flowchart LR
 
 ## 8. Detailed Component Design
 
-| Component | Responsibility |
-| --- | --- |
-| Nginx | TLS, coarse rate limiting, request size cap |
-| Receiver | Read raw body once, verify signature, insert delivery row, enqueue, 202 |
-| Signature verifier | HMAC-SHA256 over raw bytes with provider secret; constant-time compare |
-| Redis queue | Durable buffer with consumer groups and retries |
-| Event router | Map `provider + event_type` to a handler |
-| Handlers | Idempotent business logic, commit-based identity, out-of-order guards |
-| Replay admin | Re-enqueue an existing raw payload with a new attempt |
+| Component          | Responsibility                                                          |
+| ------------------ | ----------------------------------------------------------------------- |
+| Nginx              | TLS, coarse rate limiting, request size cap                             |
+| Receiver           | Read raw body once, verify signature, insert delivery row, enqueue, 202 |
+| Signature verifier | HMAC-SHA256 over raw bytes with provider secret; constant-time compare  |
+| Redis queue        | Durable buffer with consumer groups and retries                         |
+| Event router       | Map `provider + event_type` to a handler                                |
+| Handlers           | Idempotent business logic, commit-based identity, out-of-order guards   |
+| Replay admin       | Re-enqueue an existing raw payload with a new attempt                   |
 
 **Signature pseudocode:**
 
@@ -142,29 +146,29 @@ assert timing_safe_equal(expected, header_signature)
 
 ## 10. Progressive Scaling Strategy
 
-| Users | Bottleneck | Change | Cost / trade-off |
-| --- | --- | --- | --- |
-| 50 | None | Single FastAPI route + in-process handler | Slow work delays ack; restart loses events |
-| 5,000 | Provider retries due to slow AI work | Persist delivery + Redis queue + immediate 202 | At-least-once duplicates |
-| 50,000 | Different providers have different SLAs | Priority lanes and separate handlers; secret rotation support | More config and tests |
-| 500,000 | Bursts of 1,000/s | Multiple receiver instances behind LB; partition queue by provider | Need shared dedupe DB |
-| 5,000,000 | Raw payload storage and replay volume | Kafka topics per provider, object storage for raw payloads, lifecycle archival | Storage cost, replay tooling complexity |
+| Users     | Bottleneck                              | Change                                                                         | Cost / trade-off                           |
+| --------- | --------------------------------------- | ------------------------------------------------------------------------------ | ------------------------------------------ |
+| 50        | None                                    | Single FastAPI route + in-process handler                                      | Slow work delays ack; restart loses events |
+| 5,000     | Provider retries due to slow AI work    | Persist delivery + Redis queue + immediate 202                                 | At-least-once duplicates                   |
+| 50,000    | Different providers have different SLAs | Priority lanes and separate handlers; secret rotation support                  | More config and tests                      |
+| 500,000   | Bursts of 1,000/s                       | Multiple receiver instances behind LB; partition queue by provider             | Need shared dedupe DB                      |
+| 5,000,000 | Raw payload storage and replay volume   | Kafka topics per provider, object storage for raw payloads, lifecycle archival | Storage cost, replay tooling complexity    |
 
 We never process the provider event inside the HTTP request beyond verification and enqueue — every scaling stage preserves that rule.
 
 ## 11. Failure Scenarios and Reliability
 
-| Scenario | Handling |
-| --- | --- |
-| Duplicate delivery | Unique `(provider, delivery_key)`; replay uses same key with explicit admin action |
-| Out-of-order events | Compare `commitSha`/sequence; ignore stale, keep a small state table |
-| Worker crash after side effect before ACK | Handler idempotency by delivery ID + business identity |
-| Queue backlog | Alert on oldest pending age; scale handlers; prioritise payment/webhook critical paths |
-| Signature secret rotation | Accept both old and new secrets during overlap window |
-| Invalid signature | 401, log minimal metadata, alert on spike |
-| DB down | Fail 503 so provider retries; never acknowledge work we cannot record |
-| Malicious huge payload | Body size limit at Nginx and app |
-| Poison event | Dead-letter with raw payload preserved for debugging |
+| Scenario                                  | Handling                                                                               |
+| ----------------------------------------- | -------------------------------------------------------------------------------------- |
+| Duplicate delivery                        | Unique `(provider, delivery_key)`; replay uses same key with explicit admin action     |
+| Out-of-order events                       | Compare `commitSha`/sequence; ignore stale, keep a small state table                   |
+| Worker crash after side effect before ACK | Handler idempotency by delivery ID + business identity                                 |
+| Queue backlog                             | Alert on oldest pending age; scale handlers; prioritise payment/webhook critical paths |
+| Signature secret rotation                 | Accept both old and new secrets during overlap window                                  |
+| Invalid signature                         | 401, log minimal metadata, alert on spike                                              |
+| DB down                                   | Fail 503 so provider retries; never acknowledge work we cannot record                  |
+| Malicious huge payload                    | Body size limit at Nginx and app                                                       |
+| Poison event                              | Dead-letter with raw payload preserved for debugging                                   |
 
 ## 12. Security Considerations
 
@@ -184,13 +188,13 @@ We never process the provider event inside the HTTP request beyond verification 
 
 ## 14. Architecture Trade-offs
 
-| Decision | Alternative | When each wins |
-| --- | --- | --- |
-| Queue + 202 | Process inline | 202 protects against provider timeouts; inline is simpler for fast handlers |
-| Unique delivery key | In-memory dedupe | DB uniqueness survives restarts and multiple instances |
-| Raw payload storage | Store parsed fields only | Raw enables replay; costs storage and needs redaction |
-| Kafka | Redis Streams | Kafka for huge fan-out/replay; Redis for moderate volume |
-| Per-provider lanes | Single lane | Lanes isolate slow providers; single lane is simpler initially |
+| Decision            | Alternative              | When each wins                                                              |
+| ------------------- | ------------------------ | --------------------------------------------------------------------------- |
+| Queue + 202         | Process inline           | 202 protects against provider timeouts; inline is simpler for fast handlers |
+| Unique delivery key | In-memory dedupe         | DB uniqueness survives restarts and multiple instances                      |
+| Raw payload storage | Store parsed fields only | Raw enables replay; costs storage and needs redaction                       |
+| Kafka               | Redis Streams            | Kafka for huge fan-out/replay; Redis for moderate volume                    |
+| Per-provider lanes  | Single lane              | Lanes isolate slow providers; single lane is simpler initially              |
 
 ## 15. Interview Follow-up Questions
 

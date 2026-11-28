@@ -17,22 +17,26 @@ Design a live analytics dashboard: ingest user/product events, aggregate counts 
 ## 3. Requirements and Assumptions
 
 **Functional**
+
 - Track events: `page_view`, `task_completed`, `agent_run_finished`.
 - Dashboard shows live counts, last-5-minute rate and trend lines.
 - Filters by tenant, event type and time range.
 - Export historical aggregates.
 
 **Non-functional**
+
 - Ingestion ack < 50 ms; dashboard freshness < 5 s.
 - Duplicate events must not double-count.
 - Tenant isolation everywhere.
 
 **Assumptions**
+
 - Events have `eventId` generated client-side.
 - Late events may arrive up to 10 minutes after occurrence.
 - Dashboards are few compared with event producers.
 
 **Clarifying questions**
+
 1. Is exact counting required or are approximations acceptable? → exact for billing, approximate for trends.
 2. What retention? → raw 7 days, aggregates 1 year.
 3. How many dashboards connected? → hundreds.
@@ -109,15 +113,15 @@ flowchart LR
 
 ## 8. Detailed Component Design
 
-| Component | Responsibility |
-| --- | --- |
-| Ingestion API | Validate schema, dedupe by `eventId`, enqueue, 202 |
-| Stream | Ordered buffer per partition; consumer groups |
-| Aggregator | Increment window counters and persist rollups; handle late events |
-| Redis counters | Fast last-N-minutes reads; TTL expiry |
-| Postgres rollups | Durable aggregates for history |
-| Dashboard API | Read rollups/counters; push SSE to clients |
-| Warehouse | Long-term analysis, optional |
+| Component        | Responsibility                                                    |
+| ---------------- | ----------------------------------------------------------------- |
+| Ingestion API    | Validate schema, dedupe by `eventId`, enqueue, 202                |
+| Stream           | Ordered buffer per partition; consumer groups                     |
+| Aggregator       | Increment window counters and persist rollups; handle late events |
+| Redis counters   | Fast last-N-minutes reads; TTL expiry                             |
+| Postgres rollups | Durable aggregates for history                                    |
+| Dashboard API    | Read rollups/counters; push SSE to clients                        |
+| Warehouse        | Long-term analysis, optional                                      |
 
 **Windowing:** use event time (`occurredAt`), not arrival time. Allow a 10-minute watermark; events later than that go to a "late" stream and adjust historical rollups.
 
@@ -134,28 +138,28 @@ flowchart LR
 
 ## 10. Progressive Scaling Strategy
 
-| Users | Bottleneck | Change | Cost / trade-off |
-| --- | --- | --- | --- |
-| 50 | None | Cron every minute `COUNT(*) GROUP BY type` on Postgres | Freshness limited to 1 min |
-| 5,000 | Repeated scans | Precomputed rollup table updated by batch job | Slight complexity, faster reads |
-| 50,000 | Write load on primary | Redis Stream + aggregator; batch rollup writes | Eventually consistent numbers |
-| 500,000 | Single aggregator saturates | Partition stream by tenant; multiple aggregators; Redis window counters | Need watermark/late-event handling |
+| Users     | Bottleneck                            | Change                                                                                | Cost / trade-off                          |
+| --------- | ------------------------------------- | ------------------------------------------------------------------------------------- | ----------------------------------------- |
+| 50        | None                                  | Cron every minute `COUNT(*) GROUP BY type` on Postgres                                | Freshness limited to 1 min                |
+| 5,000     | Repeated scans                        | Precomputed rollup table updated by batch job                                         | Slight complexity, faster reads           |
+| 50,000    | Write load on primary                 | Redis Stream + aggregator; batch rollup writes                                        | Eventually consistent numbers             |
+| 500,000   | Single aggregator saturates           | Partition stream by tenant; multiple aggregators; Redis window counters               | Need watermark/late-event handling        |
 | 5,000,000 | Huge raw volume and dashboard fan-out | Kafka + partitioned raw storage, regional aggregators, warehouse, SSE fan-out service | Ops cost, approximate vs exact trade-offs |
 
 Do not introduce Kafka at 50k users — a Redis Stream with consumer groups achieves the same correctness for far less operational overhead.
 
 ## 11. Failure Scenarios and Reliability
 
-| Scenario | Handling |
-| --- | --- |
-| Duplicate event | `eventId` dedupe in Redis + DB primary key |
-| Late event | Watermark; adjust historical bucket and alert if beyond window |
-| Aggregator crash | Consumer group replay from last ACK; idempotent increments |
-| Counter drift | Periodic recompute from raw events |
-| Queue backlog | Scale consumers; sample low-value events; alert on lag |
-| Dashboard slow client | SSE buffer limits; disconnect and refetch on reconnect |
-| Redis down | Aggregator writes rollups only; live counters degrade |
-| Tenant leak | Tenant ID in every key/query; tests with two tenants |
+| Scenario              | Handling                                                       |
+| --------------------- | -------------------------------------------------------------- |
+| Duplicate event       | `eventId` dedupe in Redis + DB primary key                     |
+| Late event            | Watermark; adjust historical bucket and alert if beyond window |
+| Aggregator crash      | Consumer group replay from last ACK; idempotent increments     |
+| Counter drift         | Periodic recompute from raw events                             |
+| Queue backlog         | Scale consumers; sample low-value events; alert on lag         |
+| Dashboard slow client | SSE buffer limits; disconnect and refetch on reconnect         |
+| Redis down            | Aggregator writes rollups only; live counters degrade          |
+| Tenant leak           | Tenant ID in every key/query; tests with two tenants           |
 
 ## 12. Security Considerations
 
@@ -174,13 +178,13 @@ Do not introduce Kafka at 50k users — a Redis Stream with consumer groups achi
 
 ## 14. Architecture Trade-offs
 
-| Decision | Alternative | When each wins |
-| --- | --- | --- |
-| Precomputed rollups | Query raw events live | Rollups are fast; raw queries are flexible but slow |
-| Event-time windows | Arrival time | Event time is correct for delayed clients; needs watermark logic |
-| Redis counters | Postgres only | Redis is fast for live views; Postgres is durable source of truth |
-| SSE | WebSocket | SSE is one-way and simpler for dashboards; WebSocket for bidirectional |
-| Approximate | Exact | Approximate is cheap at huge scale; exact required for billing |
+| Decision            | Alternative           | When each wins                                                         |
+| ------------------- | --------------------- | ---------------------------------------------------------------------- |
+| Precomputed rollups | Query raw events live | Rollups are fast; raw queries are flexible but slow                    |
+| Event-time windows  | Arrival time          | Event time is correct for delayed clients; needs watermark logic       |
+| Redis counters      | Postgres only         | Redis is fast for live views; Postgres is durable source of truth      |
+| SSE                 | WebSocket             | SSE is one-way and simpler for dashboards; WebSocket for bidirectional |
+| Approximate         | Exact                 | Approximate is cheap at huge scale; exact required for billing         |
 
 ## 15. Interview Follow-up Questions
 

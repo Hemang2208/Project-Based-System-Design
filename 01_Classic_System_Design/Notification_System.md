@@ -8,7 +8,7 @@ Design a system that accepts notification requests from many services and delive
 
 ## 2. Interview Expectations
 
-- Separating notification *creation* from *delivery* with a queue.
+- Separating notification _creation_ from _delivery_ with a queue.
 - Channel-specific failure handling and provider rate limits.
 - Template versioning, user preferences and quiet hours.
 - Idempotency: the same domain event must not produce five emails.
@@ -17,21 +17,25 @@ Design a system that accepts notification requests from many services and delive
 ## 3. Requirements and Assumptions
 
 **Functional**
+
 - API to enqueue notifications: `userId`, `template`, `variables`, `channels`, `priority`.
 - Render templates, respect preferences/quiet hours, deliver via providers.
 - Track status: queued → sent → delivered → failed, with provider message IDs.
 - Retry with backoff; support scheduled and bulk notifications.
 
 **Non-functional**
+
 - Transactional notifications (OTP, password reset) p95 < 5 s end to end.
 - Marketing notifications can be delayed by minutes.
 - At-least-once delivery into the queue; at-most-once visible to the user for critical messages.
 
 **Assumptions**
+
 - 20% of daily active users get one transactional notification; 5% get a campaign.
 - Providers are external and can be slow or down.
 
 **Clarifying questions**
+
 1. Which channels are mandatory in v1? → email + in-app; push and SMS later.
 2. Is ordering required? → only per user for transactional messages.
 3. Deduplication window? → 10 minutes for identical event keys.
@@ -125,15 +129,15 @@ flowchart LR
 
 ## 8. Detailed Component Design
 
-| Component | Responsibility |
-| --- | --- |
-| Notification API | Validate, dedupe by `eventKey`, persist, enqueue, return 202 |
-| Queues | Separate critical/high/bulk lanes; consumer groups with ACK |
-| Workers | Render template, check preferences, call provider, record attempt |
-| Template renderer | Versioned templates; escape variables; locale selection |
-| Preference service | Per-user channel/category opt-outs and quiet hours |
-| In-app store | Redis list/set of recent notifications per user, mirrored in Postgres |
-| WebSocket gateway | Push in-app notifications to connected dashboards |
+| Component          | Responsibility                                                        |
+| ------------------ | --------------------------------------------------------------------- |
+| Notification API   | Validate, dedupe by `eventKey`, persist, enqueue, return 202          |
+| Queues             | Separate critical/high/bulk lanes; consumer groups with ACK           |
+| Workers            | Render template, check preferences, call provider, record attempt     |
+| Template renderer  | Versioned templates; escape variables; locale selection               |
+| Preference service | Per-user channel/category opt-outs and quiet hours                    |
+| In-app store       | Redis list/set of recent notifications per user, mirrored in Postgres |
+| WebSocket gateway  | Push in-app notifications to connected dashboards                     |
 
 **Retry policy:** attempts at t+0, +30 s, +5 min, +30 min with jitter; after that mark `failed` and alert. Non-retryable errors (invalid address, consent revoked) stop immediately.
 
@@ -151,28 +155,28 @@ flowchart LR
 
 ## 10. Progressive Scaling Strategy
 
-| Users | Bottleneck | Change | Cost / trade-off |
-| --- | --- | --- | --- |
-| 50 | None | In-process `setTimeout` + direct provider call + Postgres | Restart loses pending jobs |
-| 5,000 | Provider latency blocks API | Redis queue + one worker; dedupe table | Eventually consistent status |
-| 50,000 | Bulk campaign delays OTPs | Two lanes (critical, bulk) with separate workers | More queues to monitor |
-| 500,000 | Email provider rate limits; retries pile up | Rate limiter per channel, dead-letter queue, batching | Some bulk notifications delayed minutes |
-| 5,000,000 | Millions of jobs and template renders | RabbitMQ/Kafka partitions, worker autoscaling, regional providers, template pre-compilation | Operational cost, cross-region preference sync |
+| Users     | Bottleneck                                  | Change                                                                                      | Cost / trade-off                               |
+| --------- | ------------------------------------------- | ------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| 50        | None                                        | In-process `setTimeout` + direct provider call + Postgres                                   | Restart loses pending jobs                     |
+| 5,000     | Provider latency blocks API                 | Redis queue + one worker; dedupe table                                                      | Eventually consistent status                   |
+| 50,000    | Bulk campaign delays OTPs                   | Two lanes (critical, bulk) with separate workers                                            | More queues to monitor                         |
+| 500,000   | Email provider rate limits; retries pile up | Rate limiter per channel, dead-letter queue, batching                                       | Some bulk notifications delayed minutes        |
+| 5,000,000 | Millions of jobs and template renders       | RabbitMQ/Kafka partitions, worker autoscaling, regional providers, template pre-compilation | Operational cost, cross-region preference sync |
 
 We do not introduce Kafka at 5,000 users: a Redis Stream with consumer groups gives ACKs and retries for a fraction of the operational cost.
 
 ## 11. Failure Scenarios and Reliability
 
-| Scenario | Handling |
-| --- | --- |
-| Duplicate upstream event | `UNIQUE(event_key)` + idempotency key at provider |
-| Worker crashes after send before ACK | Provider idempotency key prevents a second delivery; ACK after recording |
-| Queue backlog | Alert on lag; throttle bulk; never drop critical |
-| Provider timeout | Bounded retry with backoff + jitter; circuit breaker per provider |
-| Provider down | Failover to secondary provider; business rule for OTP (SMS backup) |
-| Poison template variable | Validation before enqueue; dead-letter with alert |
-| Preference changed mid-flight | Re-check preferences immediately before send |
-| DB down | Queue continues but no status persistence; pause workers rather than send blind |
+| Scenario                             | Handling                                                                        |
+| ------------------------------------ | ------------------------------------------------------------------------------- |
+| Duplicate upstream event             | `UNIQUE(event_key)` + idempotency key at provider                               |
+| Worker crashes after send before ACK | Provider idempotency key prevents a second delivery; ACK after recording        |
+| Queue backlog                        | Alert on lag; throttle bulk; never drop critical                                |
+| Provider timeout                     | Bounded retry with backoff + jitter; circuit breaker per provider               |
+| Provider down                        | Failover to secondary provider; business rule for OTP (SMS backup)              |
+| Poison template variable             | Validation before enqueue; dead-letter with alert                               |
+| Preference changed mid-flight        | Re-check preferences immediately before send                                    |
+| DB down                              | Queue continues but no status persistence; pause workers rather than send blind |
 
 ## 12. Security Considerations
 
@@ -192,13 +196,13 @@ We do not introduce Kafka at 5,000 users: a Redis Stream with consumer groups gi
 
 ## 14. Architecture Trade-offs
 
-| Decision | Alternative | When each wins |
-| --- | --- | --- |
-| Queue + workers | Synchronous send | Queue wins above a few msgs/s; sync is simpler and immediately observable |
-| Separate lanes | One FIFO queue | Lanes protect critical traffic; one queue is simpler when all traffic is critical |
-| Redis Streams | RabbitMQ/Kafka | Redis for moderate volume; RabbitMQ for routing, Kafka for ordered replay at scale |
-| Store every attempt | Store final status only | Attempts aid debugging; final-only saves storage |
-| In-app via WebSocket | Polling | Push for immediacy; polling simpler for low DAU |
+| Decision             | Alternative             | When each wins                                                                     |
+| -------------------- | ----------------------- | ---------------------------------------------------------------------------------- |
+| Queue + workers      | Synchronous send        | Queue wins above a few msgs/s; sync is simpler and immediately observable          |
+| Separate lanes       | One FIFO queue          | Lanes protect critical traffic; one queue is simpler when all traffic is critical  |
+| Redis Streams        | RabbitMQ/Kafka          | Redis for moderate volume; RabbitMQ for routing, Kafka for ordered replay at scale |
+| Store every attempt  | Store final status only | Attempts aid debugging; final-only saves storage                                   |
+| In-app via WebSocket | Polling                 | Push for immediacy; polling simpler for low DAU                                    |
 
 ## 15. Interview Follow-up Questions
 

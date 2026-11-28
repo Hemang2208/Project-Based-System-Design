@@ -17,22 +17,26 @@ Design an evaluation platform that measures prompt, model, RAG and agent changes
 ## 3. Requirements and Assumptions
 
 **Functional**
+
 - Store versioned eval datasets and expected behaviours.
 - Run prompts/models against a dataset and record outputs/scores.
 - Compare variants side by side and gate deployments.
 - Collect production feedback/sampled reviews.
 
 **Non-functional**
+
 - A 500-case eval finishes within 10 minutes.
 - Results reproducible: same dataset + versions → comparable results.
 - No contamination of test sets by training/fine-tuning data.
 
 **Assumptions**
+
 - All model calls go through the AI Gateway.
 - Outputs can be structured JSON for objective scoring.
 - Human reviewers sample low-confidence cases.
 
 **Clarifying questions**
+
 1. Is the system RAG, agent or plain generation? → support all three with different metric suites.
 2. Are expected answers unique? → often not; use rubrics and references.
 3. Is human review synchronous? → no, sampled async.
@@ -127,16 +131,16 @@ flowchart LR
 
 ## 8. Detailed Component Design
 
-| Component | Responsibility |
-| --- | --- |
-| Dataset store | Immutable versioned cases, references, rubrics and tags |
-| Eval service | Create runs, fan out cases, collect results |
-| Workers | Bounded concurrency via gateway quotas |
-| Scorers | Deterministic checks first; LLM judge for subjective dimensions |
-| Judge model | Separate model/provider from target to reduce self-bias |
-| Human queue | Sample disagreements and high-impact cases |
-| Comparison dashboard | Per-tag and per-metric deltas with confidence intervals |
-| Deploy gate | Blocks/canaries rollout on regression |
+| Component            | Responsibility                                                  |
+| -------------------- | --------------------------------------------------------------- |
+| Dataset store        | Immutable versioned cases, references, rubrics and tags         |
+| Eval service         | Create runs, fan out cases, collect results                     |
+| Workers              | Bounded concurrency via gateway quotas                          |
+| Scorers              | Deterministic checks first; LLM judge for subjective dimensions |
+| Judge model          | Separate model/provider from target to reduce self-bias         |
+| Human queue          | Sample disagreements and high-impact cases                      |
+| Comparison dashboard | Per-tag and per-metric deltas with confidence intervals         |
+| Deploy gate          | Blocks/canaries rollout on regression                           |
 
 **Metric families:** correctness (exact/rubric), RAG (retrieval recall, faithfulness, citation validity), agent (tool accuracy, goal completion, loop count), ops (p95 latency, tokens, cost).
 
@@ -155,28 +159,28 @@ flowchart LR
 
 ## 10. Progressive Scaling Strategy
 
-| Users | Bottleneck | Change | Cost / trade-off |
-| --- | --- | --- | --- |
-| 50 | None | Script with 50 cases and manual diff | Cheap, not reproducible |
-| 5,000 | Repeated manual review | Versioned datasets + eval runs + parallel workers | Need scorer governance |
-| 50,000 | Eval cost and noisy averages | Stratified sampling, per-tag metrics, judge calibration | Less coverage, more statistics |
-| 500,000 | Continuous model churn | Scheduled evals, canary gates, production sampling | Pipeline complexity |
-| 5,000,000 | Massive feedback stream | Streaming eval, cheap classifiers, human-on-disagreement only | Sampling bias risk |
+| Users     | Bottleneck                   | Change                                                        | Cost / trade-off               |
+| --------- | ---------------------------- | ------------------------------------------------------------- | ------------------------------ |
+| 50        | None                         | Script with 50 cases and manual diff                          | Cheap, not reproducible        |
+| 5,000     | Repeated manual review       | Versioned datasets + eval runs + parallel workers             | Need scorer governance         |
+| 50,000    | Eval cost and noisy averages | Stratified sampling, per-tag metrics, judge calibration       | Less coverage, more statistics |
+| 500,000   | Continuous model churn       | Scheduled evals, canary gates, production sampling            | Pipeline complexity            |
+| 5,000,000 | Massive feedback stream      | Streaming eval, cheap classifiers, human-on-disagreement only | Sampling bias risk             |
 
 We do not add an LLM judge at 50 cases: deterministic checks and human reading are clearer. We add it when subjective criteria must scale.
 
 ## 11. Failure Scenarios and Reliability
 
-| Scenario | Handling |
-| --- | --- |
-| Dataset silently edited | Immutable versions + content hash |
-| Test contamination | Holdout set excluded from prompts/fine-tuning; access audited |
-| Judge favours its own outputs | Use a different model; calibrate against human labels |
-| Provider flakiness during eval | Retry, record partial runs, never compare incomplete runs |
-| Run comparison invalid | Require same dataset version and config snapshot |
-| Feedback spam | Rate limit, weight by verified user actions |
-| Metric regression hidden by average | Report per-tag distributions and worst-case slices |
-| Human queue backlog | Sample by uncertainty and impact, not FIFO |
+| Scenario                            | Handling                                                      |
+| ----------------------------------- | ------------------------------------------------------------- |
+| Dataset silently edited             | Immutable versions + content hash                             |
+| Test contamination                  | Holdout set excluded from prompts/fine-tuning; access audited |
+| Judge favours its own outputs       | Use a different model; calibrate against human labels         |
+| Provider flakiness during eval      | Retry, record partial runs, never compare incomplete runs     |
+| Run comparison invalid              | Require same dataset version and config snapshot              |
+| Feedback spam                       | Rate limit, weight by verified user actions                   |
+| Metric regression hidden by average | Report per-tag distributions and worst-case slices            |
+| Human queue backlog                 | Sample by uncertainty and impact, not FIFO                    |
 
 ## 12. Security Considerations
 
@@ -195,14 +199,14 @@ We do not add an LLM judge at 50 cases: deterministic checks and human reading a
 
 ## 14. Architecture Trade-offs
 
-| Decision | Alternative | When each wins |
-| --- | --- | --- |
-| Offline golden set | Online only | Golden is reproducible; online catches real drift but is noisy |
-| LLM judge | Human only | Judge scales; human is ground truth for calibration |
-| Deterministic first | LLM-only scoring | Deterministic is cheap/stable; LLM handles subjective quality |
-| Stratified sample | Full eval | Sample saves cost; full eval needed for high-risk releases |
-| Deploy gate | Advisory dashboard | Gate prevents regressions; advisory is flexible early on |
-| Separate judge | Same-model judge | Separate reduces self-bias; same is cheaper |
+| Decision            | Alternative        | When each wins                                                 |
+| ------------------- | ------------------ | -------------------------------------------------------------- |
+| Offline golden set  | Online only        | Golden is reproducible; online catches real drift but is noisy |
+| LLM judge           | Human only         | Judge scales; human is ground truth for calibration            |
+| Deterministic first | LLM-only scoring   | Deterministic is cheap/stable; LLM handles subjective quality  |
+| Stratified sample   | Full eval          | Sample saves cost; full eval needed for high-risk releases     |
+| Deploy gate         | Advisory dashboard | Gate prevents regressions; advisory is flexible early on       |
+| Separate judge      | Same-model judge   | Separate reduces self-bias; same is cheaper                    |
 
 ## 15. Interview Follow-up Questions
 

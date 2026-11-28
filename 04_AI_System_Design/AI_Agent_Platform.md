@@ -17,22 +17,26 @@ Design a platform that runs specialized AI agents (planner, code reviewer, suppo
 ## 3. Requirements and Assumptions
 
 **Functional**
+
 - Define workflows as nodes with conditional edges; support loops (critique → revise).
 - Persist state per run keyed by business identity.
 - Agents can call bounded tools with a delegated identity.
 - Emit progress/results to clients over SSE.
 
 **Non-functional**
+
 - Worst-case cost per run capped; no infinite loops.
 - Resume after worker restart or duplicate webhook.
 - Every tool call audited.
 
 **Assumptions**
+
 - Agent work is asynchronous and triggered by domain events/webhooks.
 - PostgreSQL is authoritative; Redis for queues/locks.
 - LLM calls go through the AI Gateway.
 
 **Clarifying questions**
+
 1. Are loops allowed? → yes, bounded.
 2. What is the run identity? → e.g. repo + PR + head commit SHA.
 3. Can agents write to production systems? → only through allowlisted tools with verification.
@@ -118,15 +122,15 @@ flowchart LR
 
 ## 8. Detailed Component Design
 
-| Component | Responsibility |
-| --- | --- |
-| Run API | Validate, dedupe by business key, enqueue, expose status |
+| Component          | Responsibility                                                                |
+| ------------------ | ----------------------------------------------------------------------------- |
+| Run API            | Validate, dedupe by business key, enqueue, expose status                      |
 | Graph orchestrator | Nodes (analyze, review, critique, revise, finalize), conditional edges, loops |
-| Checkpoint store | Persist state after each node; enable resume |
-| AI Gateway | All model calls with quotas and prompt versions |
-| Tool executor | Allowlisted tools, delegated identity, verification, audit |
-| Budget enforcer | Steps, tokens, wall-clock timeout |
-| SSE gateway | Stream progress and results to clients |
+| Checkpoint store   | Persist state after each node; enable resume                                  |
+| AI Gateway         | All model calls with quotas and prompt versions                               |
+| Tool executor      | Allowlisted tools, delegated identity, verification, audit                    |
+| Budget enforcer    | Steps, tokens, wall-clock timeout                                             |
+| SSE gateway        | Stream progress and results to clients                                        |
 
 **Linear vs cyclic:** a linear chain cannot revisit a node; plain async functions cannot persist/resume mid-flow. A cyclic graph is justified only when output quality improves with iteration — and then the cycle must have `recursion_limit` and token caps.
 
@@ -144,29 +148,29 @@ flowchart LR
 
 ## 10. Progressive Scaling Strategy
 
-| Users | Bottleneck | Change | Cost / trade-off |
-| --- | --- | --- | --- |
-| 50 | None | In-process async graph + Postgres state | No resume after restart |
-| 5,000 | Duplicate webhooks and slow calls | Durable run row + queue + checkpoints | More state writes |
-| 50,000 | Worker saturation; long runs block short ones | Priority queues, per-run timeout, budget caps | Some runs cancelled |
-| 500,000 | Token spend and checkpoint volume | Quotas at gateway, checkpoint compaction, dedicated worker pools | Need cost dashboards |
+| Users     | Bottleneck                                     | Change                                                                           | Cost / trade-off                |
+| --------- | ---------------------------------------------- | -------------------------------------------------------------------------------- | ------------------------------- |
+| 50        | None                                           | In-process async graph + Postgres state                                          | No resume after restart         |
+| 5,000     | Duplicate webhooks and slow calls              | Durable run row + queue + checkpoints                                            | More state writes               |
+| 50,000    | Worker saturation; long runs block short ones  | Priority queues, per-run timeout, budget caps                                    | Some runs cancelled             |
+| 500,000   | Token spend and checkpoint volume              | Quotas at gateway, checkpoint compaction, dedicated worker pools                 | Need cost dashboards            |
 | 5,000,000 | Global orchestration and multi-tenant fairness | Partition queues by tenant/workflow, regional workers, tiered checkpoint storage | Ops complexity, fairness tuning |
 
 We do not shard checkpoints at 50k users: rows are small and keyed by run; the real constraint is LLM throughput.
 
 ## 11. Failure Scenarios and Reliability
 
-| Scenario | Handling |
-| --- | --- |
-| Duplicate webhook | Unique business key returns existing run |
-| Worker crash mid-node | Resume from last checkpoint; tool calls idempotent |
-| Infinite critique loop | `maxSteps` + token budget + timeout |
-| Tool side effect duplicated | Idempotency key + verification before/after |
-| LLM timeout | Bounded retry, then fail the node with reason |
-| Human handoff mid-run | Version check before any external write; stale result becomes suggestion |
-| Checkpoint corrupt | Fall back to previous checkpoint; alert |
-| Queue backlog | Prioritise interactive runs; cap concurrent runs per tenant |
-| Prompt injection from repository content | Treat as data; tool allowlist; output schema validation |
+| Scenario                                 | Handling                                                                 |
+| ---------------------------------------- | ------------------------------------------------------------------------ |
+| Duplicate webhook                        | Unique business key returns existing run                                 |
+| Worker crash mid-node                    | Resume from last checkpoint; tool calls idempotent                       |
+| Infinite critique loop                   | `maxSteps` + token budget + timeout                                      |
+| Tool side effect duplicated              | Idempotency key + verification before/after                              |
+| LLM timeout                              | Bounded retry, then fail the node with reason                            |
+| Human handoff mid-run                    | Version check before any external write; stale result becomes suggestion |
+| Checkpoint corrupt                       | Fall back to previous checkpoint; alert                                  |
+| Queue backlog                            | Prioritise interactive runs; cap concurrent runs per tenant              |
+| Prompt injection from repository content | Treat as data; tool allowlist; output schema validation                  |
 
 ## 12. Security Considerations
 
@@ -186,13 +190,13 @@ We do not shard checkpoints at 50k users: rows are small and keyed by run; the r
 
 ## 14. Architecture Trade-offs
 
-| Decision | Alternative | When each wins |
-| --- | --- | --- |
-| Cyclic graph | Linear chain | Cyclic improves quality when critique helps; linear is cheaper and predictable |
-| Durable checkpoints | In-memory state | Checkpoints survive restarts; in-memory is simpler for demos |
-| Bounded tools | General tool access | Bounded is safer; general access increases risk dramatically |
-| Version re-check | Distributed lock | Version is easier across async waits; locks can be held too long |
-| Fail closed on tool error | Continue | Fail closed protects correctness; continue improves completion rate |
+| Decision                  | Alternative         | When each wins                                                                 |
+| ------------------------- | ------------------- | ------------------------------------------------------------------------------ |
+| Cyclic graph              | Linear chain        | Cyclic improves quality when critique helps; linear is cheaper and predictable |
+| Durable checkpoints       | In-memory state     | Checkpoints survive restarts; in-memory is simpler for demos                   |
+| Bounded tools             | General tool access | Bounded is safer; general access increases risk dramatically                   |
+| Version re-check          | Distributed lock    | Version is easier across async waits; locks can be held too long               |
+| Fail closed on tool error | Continue            | Fail closed protects correctness; continue improves completion rate            |
 
 ## 15. Interview Follow-up Questions
 

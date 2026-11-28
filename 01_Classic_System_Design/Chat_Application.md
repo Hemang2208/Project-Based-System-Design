@@ -17,22 +17,26 @@ Design a 1:1 and small-group chat application with message delivery, read receip
 ## 3. Requirements and Assumptions
 
 **Functional**
+
 - Send/receive text messages, 1:1 and groups up to 100 members.
 - Delivery and read receipts; online/offline presence.
 - History pagination; offline messages delivered on reconnect.
 - Typing indicator (best effort).
 
 **Non-functional**
+
 - Message send p95 < 200 ms; delivery to online recipient < 500 ms.
 - No lost messages; ordering per conversation must be stable.
 - 99.9% availability; reconnect within seconds after network drop.
 
 **Assumptions**
+
 - Average 30 messages/user/day, ~1 KB each.
 - Clients can reconnect and resend; every message has a client-generated ID.
 - We do not need end-to-end encryption in v1 (note as a trade-off).
 
 **Clarifying questions**
+
 1. Is ordering global or per conversation? → per conversation.
 2. Are groups large? → cap at 100 to avoid fan-out storms.
 3. Do we need search or message editing in v1? → no.
@@ -122,14 +126,14 @@ flowchart LR
 
 ## 8. Detailed Component Design
 
-| Component | Responsibility |
-| --- | --- |
-| Chat API | Validate, assign sequence, persist message, enqueue delivery |
-| Socket gateway | Hold WebSocket connections, subscribe to Redis pub/sub, push frames |
-| Redis | Presence (TTL sets), per-conversation sequence, session→node map, pub/sub fan-out |
-| Delivery worker | Resolve recipients, check presence, push to gateway or push provider |
-| PostgreSQL | Durable message log and read-state |
-| Push provider | APNs/FCM for offline devices; best effort, not authoritative |
+| Component       | Responsibility                                                                    |
+| --------------- | --------------------------------------------------------------------------------- |
+| Chat API        | Validate, assign sequence, persist message, enqueue delivery                      |
+| Socket gateway  | Hold WebSocket connections, subscribe to Redis pub/sub, push frames               |
+| Redis           | Presence (TTL sets), per-conversation sequence, session→node map, pub/sub fan-out |
+| Delivery worker | Resolve recipients, check presence, push to gateway or push provider              |
+| PostgreSQL      | Durable message log and read-state                                                |
+| Push provider   | APNs/FCM for offline devices; best effort, not authoritative                      |
 
 **Presence:** `SET presence:{userId} {gatewayNodeId} EX 30`, refreshed by heartbeat every 15 s. Expiry naturally marks offline. Never query Postgres for presence.
 
@@ -147,29 +151,29 @@ flowchart LR
 
 ## 10. Progressive Scaling Strategy
 
-| Users | Bottleneck | Change | Cost / trade-off |
-| --- | --- | --- | --- |
-| 50 | None | Single Node/Express + Socket.IO + Postgres; in-memory socket map | Restart drops connections |
-| 5,000 | API and sockets compete for one process | Separate API process from socket gateway; Redis pub/sub between them | Two deployables, one more hop |
-| 50,000 | WebSocket count on one node; cross-node delivery lost | 2–3 gateway nodes + Redis adapter/pub-sub; sticky sessions or shared session map | Need shared presence; extra latency |
-| 500,000 | Group fan-out and DB writes | Redis Streams + batch message inserts; partition `messages`; connection pooler | Eventually consistent receipts |
-| 5,000,000 | Global fan-out and cross-region latency | Regional gateways, Kafka for ordered per-conversation topics, sharded message store, CDN for media | Complex ops, cross-region consistency, higher cost |
+| Users     | Bottleneck                                            | Change                                                                                             | Cost / trade-off                                   |
+| --------- | ----------------------------------------------------- | -------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| 50        | None                                                  | Single Node/Express + Socket.IO + Postgres; in-memory socket map                                   | Restart drops connections                          |
+| 5,000     | API and sockets compete for one process               | Separate API process from socket gateway; Redis pub/sub between them                               | Two deployables, one more hop                      |
+| 50,000    | WebSocket count on one node; cross-node delivery lost | 2–3 gateway nodes + Redis adapter/pub-sub; sticky sessions or shared session map                   | Need shared presence; extra latency                |
+| 500,000   | Group fan-out and DB writes                           | Redis Streams + batch message inserts; partition `messages`; connection pooler                     | Eventually consistent receipts                     |
+| 5,000,000 | Global fan-out and cross-region latency               | Regional gateways, Kafka for ordered per-conversation topics, sharded message store, CDN for media | Complex ops, cross-region consistency, higher cost |
 
 Note that Kafka is introduced only when per-conversation ordering and replay at ~1,700 msg/s with many consumers justify it. Below that, Redis Streams is enough.
 
 ## 11. Failure Scenarios and Reliability
 
-| Scenario | Handling |
-| --- | --- |
-| Duplicate send after reconnect | `UNIQUE(conversation_id, client_msg_id)` returns existing row |
-| Out-of-order delivery | Client sorts by `sequence`; server replay fills gaps |
-| Gateway node crash | Clients reconnect; presence TTL expires; replay from last sequence |
-| Redis down | Presence degrades to "offline"; message writes still succeed with DB sequence fallback |
-| DB down | Reject writes with 503; never accept a message we cannot persist |
-| Queue backlog | Alert on lag; prioritise 1:1 over group; drop typing indicators first |
-| Push provider failure | Retry with exponential backoff; message remains in history, so no data loss |
-| Read receipt races | Store max sequence per user with `GREATEST`, not blind overwrite |
-| Group member removed mid-send | Authorize against current membership at send time |
+| Scenario                       | Handling                                                                               |
+| ------------------------------ | -------------------------------------------------------------------------------------- |
+| Duplicate send after reconnect | `UNIQUE(conversation_id, client_msg_id)` returns existing row                          |
+| Out-of-order delivery          | Client sorts by `sequence`; server replay fills gaps                                   |
+| Gateway node crash             | Clients reconnect; presence TTL expires; replay from last sequence                     |
+| Redis down                     | Presence degrades to "offline"; message writes still succeed with DB sequence fallback |
+| DB down                        | Reject writes with 503; never accept a message we cannot persist                       |
+| Queue backlog                  | Alert on lag; prioritise 1:1 over group; drop typing indicators first                  |
+| Push provider failure          | Retry with exponential backoff; message remains in history, so no data loss            |
+| Read receipt races             | Store max sequence per user with `GREATEST`, not blind overwrite                       |
+| Group member removed mid-send  | Authorize against current membership at send time                                      |
 
 ## 12. Security Considerations
 
@@ -188,13 +192,13 @@ Note that Kafka is introduced only when per-conversation ordering and replay at 
 
 ## 14. Architecture Trade-offs
 
-| Decision | Alternative | When each wins |
-| --- | --- | --- |
-| WebSocket | HTTP polling | WebSocket for low-latency push; polling is simpler and proxy-friendly for low volume |
-| Store all messages | Keep only recent | Full history enables replay; retention saves cost at huge scale |
-| Sequence via Redis | DB auto-increment | Redis is faster but must be reconciled; DB is simpler and exact |
-| Redis pub/sub | Kafka | Redis is enough to 100k msg/day; Kafka wins for ordered replay and many consumers |
-| Push provider | Keep sockets alive | Push saves battery; socket is more reliable for active users |
+| Decision           | Alternative        | When each wins                                                                       |
+| ------------------ | ------------------ | ------------------------------------------------------------------------------------ |
+| WebSocket          | HTTP polling       | WebSocket for low-latency push; polling is simpler and proxy-friendly for low volume |
+| Store all messages | Keep only recent   | Full history enables replay; retention saves cost at huge scale                      |
+| Sequence via Redis | DB auto-increment  | Redis is faster but must be reconciled; DB is simpler and exact                      |
+| Redis pub/sub      | Kafka              | Redis is enough to 100k msg/day; Kafka wins for ordered replay and many consumers    |
+| Push provider      | Keep sockets alive | Push saves battery; socket is more reliable for active users                         |
 
 ## 15. Interview Follow-up Questions
 

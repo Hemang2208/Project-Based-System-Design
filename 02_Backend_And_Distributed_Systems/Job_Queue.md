@@ -17,22 +17,26 @@ Design an asynchronous job-processing system: accept work quickly, return `202 A
 ## 3. Requirements and Assumptions
 
 **Functional**
+
 - Enqueue a job with type, payload, priority and idempotency key.
 - Workers process jobs, report status, retry failures.
 - Query job status; cancel where possible; dead-letter after N attempts.
 - Schedule delayed jobs.
 
 **Non-functional**
+
 - Enqueue p95 < 20 ms regardless of job duration.
 - No silent job loss; at-least-once delivery acceptable with idempotent handlers.
 - 99.9% of jobs complete within SLA per priority.
 
 **Assumptions**
+
 - Average job 2 s; some LLM jobs 15 s.
 - Jobs may be duplicated; side effects must be idempotent.
 - Workers are stateless and can be restarted.
 
 **Clarifying questions**
+
 1. Is ordering required? → per entity, not global.
 2. Can duplicate processing cause harm (e.g. sending email)? → yes, so idempotency mandatory.
 3. What is acceptable delay? → critical < 30 s, bulk < 10 min.
@@ -113,14 +117,14 @@ flowchart LR
 
 ## 8. Detailed Component Design
 
-| Component | Responsibility |
-| --- | --- |
-| Producer | Validate, dedupe by idempotency key, persist status, enqueue |
-| Broker | Durable buffer, consumer groups, delivery tracking |
-| Worker | Claim, execute, ACK, record result; idempotent by design |
-| Scheduler | Move due delayed jobs from a sorted set into the stream |
-| Dead-letter queue | Isolate poison jobs for inspection/replay |
-| Status API | Query job state from Postgres |
+| Component         | Responsibility                                               |
+| ----------------- | ------------------------------------------------------------ |
+| Producer          | Validate, dedupe by idempotency key, persist status, enqueue |
+| Broker            | Durable buffer, consumer groups, delivery tracking           |
+| Worker            | Claim, execute, ACK, record result; idempotent by design     |
+| Scheduler         | Move due delayed jobs from a sorted set into the stream      |
+| Dead-letter queue | Isolate poison jobs for inspection/replay                    |
+| Status API        | Query job state from Postgres                                |
 
 **Claim pattern (Postgres-only MVP):** `UPDATE jobs SET status='running', locked_by=$1, locked_until=now()+interval '60 seconds' WHERE id = (SELECT id FROM jobs WHERE status='queued' AND run_at<=now() ORDER BY run_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING *;`
 
@@ -140,29 +144,29 @@ flowchart LR
 
 ## 10. Progressive Scaling Strategy
 
-| Users | Bottleneck | Change | Cost / trade-off |
-| --- | --- | --- | --- |
-| 50 | None | In-process async function + DB status | Jobs lost on restart; acceptable for MVP |
-| 5,000 | Restart loses jobs | Redis list/Stream + one worker; idempotent handlers | At-least-once duplicates |
-| 50,000 | Slow LLM jobs starve quick jobs | Priority lanes; worker concurrency tuned per lane | More queues, more monitoring |
-| 500,000 | Redis single broker limits; backlog | RabbitMQ or partitioned Redis Streams; autoscale workers on lag | Ops complexity, ordering only per partition |
+| Users     | Bottleneck                                  | Change                                                                   | Cost / trade-off                               |
+| --------- | ------------------------------------------- | ------------------------------------------------------------------------ | ---------------------------------------------- |
+| 50        | None                                        | In-process async function + DB status                                    | Jobs lost on restart; acceptable for MVP       |
+| 5,000     | Restart loses jobs                          | Redis list/Stream + one worker; idempotent handlers                      | At-least-once duplicates                       |
+| 50,000    | Slow LLM jobs starve quick jobs             | Priority lanes; worker concurrency tuned per lane                        | More queues, more monitoring                   |
+| 500,000   | Redis single broker limits; backlog         | RabbitMQ or partitioned Redis Streams; autoscale workers on lag          | Ops complexity, ordering only per partition    |
 | 5,000,000 | Global throughput and cross-region delivery | Kafka partitions by entity ID, regional consumers, tiered result storage | Highest ops cost; only justified at this scale |
 
 Kafka is not introduced at 50k users. Redis Streams with consumer groups already provide ACKs and replays; the extra cost of Kafka must be earned by measured throughput or many independent consumers.
 
 ## 11. Failure Scenarios and Reliability
 
-| Scenario | Handling |
-| --- | --- |
-| Duplicate job | Unique idempotency key; downstream calls also use it as key |
-| Worker crash mid-job | Visibility timeout reclaim; DB lock expiry; handler must be idempotent |
-| Poison job loops forever | maxAttempts → dead-letter + alert |
-| Backlog grows | Autoscale workers; shed bulk priority; notify users of delay |
-| Broker down | API fails enqueue with 503; never mark job queued if not actually enqueued |
-| DB down | Do not enqueue jobs you cannot track; pause producers |
-| Retry storm to failing external API | Exponential backoff + jitter; circuit breaker |
-| Out-of-order jobs for one entity | Partition by entity ID; per-entity lock/version check |
-| Job result too large | Store reference in object storage, not in the queue message |
+| Scenario                            | Handling                                                                   |
+| ----------------------------------- | -------------------------------------------------------------------------- |
+| Duplicate job                       | Unique idempotency key; downstream calls also use it as key                |
+| Worker crash mid-job                | Visibility timeout reclaim; DB lock expiry; handler must be idempotent     |
+| Poison job loops forever            | maxAttempts → dead-letter + alert                                          |
+| Backlog grows                       | Autoscale workers; shed bulk priority; notify users of delay               |
+| Broker down                         | API fails enqueue with 503; never mark job queued if not actually enqueued |
+| DB down                             | Do not enqueue jobs you cannot track; pause producers                      |
+| Retry storm to failing external API | Exponential backoff + jitter; circuit breaker                              |
+| Out-of-order jobs for one entity    | Partition by entity ID; per-entity lock/version check                      |
+| Job result too large                | Store reference in object storage, not in the queue message                |
 
 ## 12. Security Considerations
 
@@ -181,13 +185,13 @@ Kafka is not introduced at 50k users. Redis Streams with consumer groups already
 
 ## 14. Architecture Trade-offs
 
-| Decision | Alternative | When each wins |
-| --- | --- | --- |
-| Queue | Synchronous processing | Queue wins for slow/unreliable work; sync is simpler and gives immediate errors |
-| Redis Streams | RabbitMQ/Kafka | Streams for moderate volume; RabbitMQ for routing; Kafka for replay at huge scale |
-| At-least-once | Exactly-once | Exactly-once is expensive and rarely needed if handlers are idempotent |
-| Retry | Dead-letter immediately | Retry for transient errors; dead-letter for deterministic bad input |
-| DB status table | Broker-only status | DB gives queryable history; broker-only is simpler but hard to inspect |
+| Decision        | Alternative             | When each wins                                                                    |
+| --------------- | ----------------------- | --------------------------------------------------------------------------------- |
+| Queue           | Synchronous processing  | Queue wins for slow/unreliable work; sync is simpler and gives immediate errors   |
+| Redis Streams   | RabbitMQ/Kafka          | Streams for moderate volume; RabbitMQ for routing; Kafka for replay at huge scale |
+| At-least-once   | Exactly-once            | Exactly-once is expensive and rarely needed if handlers are idempotent            |
+| Retry           | Dead-letter immediately | Retry for transient errors; dead-letter for deterministic bad input               |
+| DB status table | Broker-only status      | DB gives queryable history; broker-only is simpler but hard to inspect            |
 
 ## 15. Interview Follow-up Questions
 

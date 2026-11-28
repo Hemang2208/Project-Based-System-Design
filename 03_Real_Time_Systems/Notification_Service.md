@@ -19,22 +19,26 @@ Design the real-time delivery layer of a notification platform: push in-app noti
 ## 3. Requirements and Assumptions
 
 **Functional**
+
 - Connected users receive new notifications instantly.
 - Unread counters and a notification feed.
 - Acknowledge read state; support multiple devices per user.
 - Replay missed notifications on reconnect.
 
 **Non-functional**
+
 - Delivery to connected client < 500 ms p95.
 - 100k concurrent connections per region at high scale.
 - No notification lost because a socket was closed.
 
 **Assumptions**
+
 - Notifications are already persisted by the core service (database is source of truth).
 - Realtime layer is a delivery optimisation, not durable storage.
 - Clients can reconnect and send a `lastSeenId`.
 
 **Clarifying questions**
+
 1. Is delivery one-way server→client? → yes, so SSE could work; WebSocket chosen for future bidirectional needs.
 2. Do we need per-device ack? → yes.
 3. Is ordering strict? → monotonic by `notificationId` per user.
@@ -108,14 +112,14 @@ flowchart LR
 
 ## 8. Detailed Component Design
 
-| Component | Responsibility |
-| --- | --- |
-| Core service | Persist notification, publish `{userId, notificationId}` |
-| Redis Stream | Reliable handoff to dispatcher with ACKs |
-| Realtime dispatcher | Look up user's connections, route to correct gateway |
-| Gateway nodes | Hold WebSockets, enforce per-socket buffers, heartbeat |
-| Redis registry | User → connection/node map with TTL; unread counters |
-| REST endpoint | Authoritative history and recovery path |
+| Component           | Responsibility                                           |
+| ------------------- | -------------------------------------------------------- |
+| Core service        | Persist notification, publish `{userId, notificationId}` |
+| Redis Stream        | Reliable handoff to dispatcher with ACKs                 |
+| Realtime dispatcher | Look up user's connections, route to correct gateway     |
+| Gateway nodes       | Hold WebSockets, enforce per-socket buffers, heartbeat   |
+| Redis registry      | User → connection/node map with TTL; unread counters     |
+| REST endpoint       | Authoritative history and recovery path                  |
 
 ## 9. End-to-End Data Flow
 
@@ -130,28 +134,28 @@ flowchart LR
 
 ## 10. Progressive Scaling Strategy
 
-| Users | Bottleneck | Change | Cost / trade-off |
-| --- | --- | --- | --- |
-| 50 | None | Socket.IO in one Node process + Postgres | Restart drops sockets |
-| 5,000 | Cross-process delivery | Redis pub/sub + shared registry | Extra hop, eventual presence |
-| 50,000 | Single node socket limit | 2–3 gateway nodes behind LB; consistent routing | Need shared registry and health checks |
-| 500,000 | Fan-out and reconnection storms | Dedicated dispatcher, partitioned streams, batching | Lag and ordering complexity |
-| 5,000,000 | Global connections | Regional gateways, regional registries, edge termination | Cross-region recovery, higher ops cost |
+| Users     | Bottleneck                      | Change                                                   | Cost / trade-off                       |
+| --------- | ------------------------------- | -------------------------------------------------------- | -------------------------------------- |
+| 50        | None                            | Socket.IO in one Node process + Postgres                 | Restart drops sockets                  |
+| 5,000     | Cross-process delivery          | Redis pub/sub + shared registry                          | Extra hop, eventual presence           |
+| 50,000    | Single node socket limit        | 2–3 gateway nodes behind LB; consistent routing          | Need shared registry and health checks |
+| 500,000   | Fan-out and reconnection storms | Dedicated dispatcher, partitioned streams, batching      | Lag and ordering complexity            |
+| 5,000,000 | Global connections              | Regional gateways, regional registries, edge termination | Cross-region recovery, higher ops cost |
 
 We do not use a message broker per device; fan-out happens in memory on gateway nodes using the registry.
 
 ## 11. Failure Scenarios and Reliability
 
-| Scenario | Handling |
-| --- | --- |
-| Socket closed during send | Notification is in Postgres; recovered on reconnect |
-| Duplicate delivery | Client dedupes by notification ID |
-| Out-of-order frames | Sort by monotonic ID client-side |
-| Gateway crash | Registry TTL expires; clients reconnect and replay |
-| Redis down | Realtime unavailable; REST still correct; alert |
-| Slow client | Buffer limit + disconnect + REST recovery |
-| Reconnect storm | Jittered reconnect backoff; rate limit replay queries |
-| Stale unread counter | Recompute from Postgres; cache with short TTL |
+| Scenario                  | Handling                                              |
+| ------------------------- | ----------------------------------------------------- |
+| Socket closed during send | Notification is in Postgres; recovered on reconnect   |
+| Duplicate delivery        | Client dedupes by notification ID                     |
+| Out-of-order frames       | Sort by monotonic ID client-side                      |
+| Gateway crash             | Registry TTL expires; clients reconnect and replay    |
+| Redis down                | Realtime unavailable; REST still correct; alert       |
+| Slow client               | Buffer limit + disconnect + REST recovery             |
+| Reconnect storm           | Jittered reconnect backoff; rate limit replay queries |
+| Stale unread counter      | Recompute from Postgres; cache with short TTL         |
 
 ## 12. Security Considerations
 
@@ -169,13 +173,13 @@ We do not use a message broker per device; fan-out happens in memory on gateway 
 
 ## 14. Architecture Trade-offs
 
-| Decision | Alternative | When each wins |
-| --- | --- | --- |
-| WebSocket | SSE | WebSocket supports bidirectional and low latency; SSE is simpler for one-way |
-| Durable DB + realtime | Realtime only | DB guarantees no loss; realtime alone cannot survive disconnects |
-| Per-user registry | Broadcast to all nodes | Registry reduces fan-out; broadcast is simpler at tiny scale |
-| Replay via REST | Store all frames in Redis | REST uses authoritative DB; Redis replay is fast but volatile |
-| Monotonic ID | Timestamp ordering | ID avoids tie/clock issues |
+| Decision              | Alternative               | When each wins                                                               |
+| --------------------- | ------------------------- | ---------------------------------------------------------------------------- |
+| WebSocket             | SSE                       | WebSocket supports bidirectional and low latency; SSE is simpler for one-way |
+| Durable DB + realtime | Realtime only             | DB guarantees no loss; realtime alone cannot survive disconnects             |
+| Per-user registry     | Broadcast to all nodes    | Registry reduces fan-out; broadcast is simpler at tiny scale                 |
+| Replay via REST       | Store all frames in Redis | REST uses authoritative DB; Redis replay is fast but volatile                |
+| Monotonic ID          | Timestamp ordering        | ID avoids tie/clock issues                                                   |
 
 ## 15. Interview Follow-up Questions
 

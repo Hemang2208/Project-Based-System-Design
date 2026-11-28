@@ -19,21 +19,25 @@ Design a database evolution plan that preserves correctness while handling read 
 ## 3. Requirements and Assumptions
 
 **Functional**
+
 - Store orders/events with tenant scoping.
 - Support list-by-user, detail lookup and analytics-style counts.
 - Keep historical data without slowing hot queries.
 
 **Non-functional**
+
 - p95 query < 100 ms for hot paths.
 - RPO < 5 minutes, RTO < 30 minutes at production stage.
--Schema changes without blocking writes.
+  -Schema changes without blocking writes.
 
 **Assumptions**
+
 - PostgreSQL as the primary relational DB.
 - Most queries include `tenantId`.
 - Analytics can be eventually consistent.
 
 **Clarifying questions**
+
 1. Is the bottleneck reads or writes? → reads first, then writes.
 2. Can analytics read a replica? → yes.
 3. How large is the hot table? → millions to hundreds of millions rows.
@@ -109,16 +113,16 @@ flowchart LR
 
 ## 8. Detailed Component Design
 
-| Component | Responsibility |
-| --- | --- |
-| Primary | Writes and strongly consistent reads |
-| Read replica | Reports/list endpoints tolerant of lag |
-| Pooler | Cap connections; transaction pooling |
-| Partition manager | Create/detach/drop time partitions |
-| CDC/outbox | Feed warehouse without querying the primary |
-| Migration controller | Expand → backfill → contract |
-| Shard router | Map tenant to shard; maintain a small lookup table |
-| Backup/WAL | Point-in-time recovery |
+| Component            | Responsibility                                     |
+| -------------------- | -------------------------------------------------- |
+| Primary              | Writes and strongly consistent reads               |
+| Read replica         | Reports/list endpoints tolerant of lag             |
+| Pooler               | Cap connections; transaction pooling               |
+| Partition manager    | Create/detach/drop time partitions                 |
+| CDC/outbox           | Feed warehouse without querying the primary        |
+| Migration controller | Expand → backfill → contract                       |
+| Shard router         | Map tenant to shard; maintain a small lookup table |
+| Backup/WAL           | Point-in-time recovery                             |
 
 **Online migration pattern:** expand schema (nullable column) → dual-write → backfill in batches → verify → switch reads → contract (drop old column) in a later deploy.
 
@@ -135,28 +139,28 @@ flowchart LR
 
 ## 10. Progressive Scaling Strategy
 
-| Users | Bottleneck | Change | Cost / trade-off |
-| --- | --- | --- | --- |
-| 50 | None | One DB, simple schema | Single point of failure |
-| 5,000 | Slow queries/connections | EXPLAIN ANALYZE, composite indexes, pooler | Index write overhead |
-| 50,000 | Read pressure | Read replica + route reports there | Replication lag |
-| 500,000 | Large table/vacuum | Range partitions by month, partial indexes, CDC to warehouse | Partition routing complexity |
-| 5,000,000 | Write ceiling | Shard by tenant hash, per-shard replicas, cross-shard async analytics | No cross-shard joins, ops cost |
+| Users     | Bottleneck               | Change                                                                | Cost / trade-off               |
+| --------- | ------------------------ | --------------------------------------------------------------------- | ------------------------------ |
+| 50        | None                     | One DB, simple schema                                                 | Single point of failure        |
+| 5,000     | Slow queries/connections | EXPLAIN ANALYZE, composite indexes, pooler                            | Index write overhead           |
+| 50,000    | Read pressure            | Read replica + route reports there                                    | Replication lag                |
+| 500,000   | Large table/vacuum       | Range partitions by month, partial indexes, CDC to warehouse          | Partition routing complexity   |
+| 5,000,000 | Write ceiling            | Shard by tenant hash, per-shard replicas, cross-shard async analytics | No cross-shard joins, ops cost |
 
 Do not shard at 50k users: partition first, fix indexes first, and use replicas for reads.
 
 ## 11. Failure Scenarios and Reliability
 
-| Scenario | Handling |
-| --- | --- |
-| Replica lag | Read critical paths from primary; show staleness for reports |
-| Primary failure | Promote replica with fencing token; clients reconnect via pooler |
-| Split-brain | Fencing/STONITH; never allow two primaries |
-| Hot tenant partition | Per-tenant rate limits; move tenant to its own shard |
-| Bad index | Canary query plan, rollback via `SET enable_*` short-term, remove index |
-| Failed migration | Expand phase is non-breaking; contract only after verification |
-| Backup restore fails | Quarterly restore drills; alert on missing WAL archive |
-| Connection storm | Pooler queue limits and app-side timeouts |
+| Scenario             | Handling                                                                |
+| -------------------- | ----------------------------------------------------------------------- |
+| Replica lag          | Read critical paths from primary; show staleness for reports            |
+| Primary failure      | Promote replica with fencing token; clients reconnect via pooler        |
+| Split-brain          | Fencing/STONITH; never allow two primaries                              |
+| Hot tenant partition | Per-tenant rate limits; move tenant to its own shard                    |
+| Bad index            | Canary query plan, rollback via `SET enable_*` short-term, remove index |
+| Failed migration     | Expand phase is non-breaking; contract only after verification          |
+| Backup restore fails | Quarterly restore drills; alert on missing WAL archive                  |
+| Connection storm     | Pooler queue limits and app-side timeouts                               |
 
 ## 12. Security Considerations
 
@@ -175,14 +179,14 @@ Do not shard at 50k users: partition first, fix indexes first, and use replicas 
 
 ## 14. Architecture Trade-offs
 
-| Decision | Alternative | When each wins |
-| --- | --- | --- |
-| Vertical scale | Replicas/shards | Vertical is simple until cost ceiling; replicas handle reads; shards handle writes |
-| Composite index | Many single indexes | Composite matches query order; single indexes are flexible but slower |
-| Range partition | Hash partition | Range helps retention/time queries; hash spreads writes |
-| Read replica | Cache | Replica gives full SQL; cache is faster but eventual/stale |
-| CDC | Query replica | CDC avoids report load; replica query is simpler |
-| Expand/contract | Big-bang migration | Expand/contract is safer; big-bang is faster for tiny tables |
+| Decision        | Alternative         | When each wins                                                                     |
+| --------------- | ------------------- | ---------------------------------------------------------------------------------- |
+| Vertical scale  | Replicas/shards     | Vertical is simple until cost ceiling; replicas handle reads; shards handle writes |
+| Composite index | Many single indexes | Composite matches query order; single indexes are flexible but slower              |
+| Range partition | Hash partition      | Range helps retention/time queries; hash spreads writes                            |
+| Read replica    | Cache               | Replica gives full SQL; cache is faster but eventual/stale                         |
+| CDC             | Query replica       | CDC avoids report load; replica query is simpler                                   |
+| Expand/contract | Big-bang migration  | Expand/contract is safer; big-bang is faster for tiny tables                       |
 
 ## 15. Interview Follow-up Questions
 

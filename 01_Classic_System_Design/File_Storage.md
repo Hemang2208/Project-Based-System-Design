@@ -17,22 +17,26 @@ Design a file upload/download service like a lightweight Google Drive: upload fi
 ## 3. Requirements and Assumptions
 
 **Functional**
+
 - `POST /files` issues an upload URL; client PUTs bytes directly to object storage.
 - `GET /files` lists the user's files with size, type, timestamps.
 - `GET /files/:id/download` issues a short-lived signed download URL.
 - Delete, quota enforcement, optional thumbnail generation.
 
 **Non-functional**
+
 - Support files up to 2 GB; upload p95 start < 200 ms.
 - Download should not be limited by app-server bandwidth.
 - 99.9% durability of committed objects.
 
 **Assumptions**
+
 - Average file 2 MB; 10% of users upload daily.
 - Object storage (MinIO/S3) is available.
 - Metadata must be immediately consistent; object visibility can be eventual.
 
 **Clarifying questions**
+
 1. Are files private or shareable? → private by default with explicit share links.
 2. Do we need versioning? → v1 no, note as extension.
 3. Is client-side encryption required? → no, server-side encryption at rest.
@@ -118,14 +122,14 @@ flowchart LR
 
 ## 8. Detailed Component Design
 
-| Component | Responsibility |
-| --- | --- |
-| File API | Authorize, check quota, generate presigned PUT/GET, record metadata |
-| Object storage | Durably store bytes; multipart upload for large files; lifecycle rules |
-| PostgreSQL | Authoritative metadata, ownership, status |
-| Workers | Virus scan, thumbnail generation, checksum verification, lifecycle purge |
-| Redis queue | Decouple post-upload processing from the request |
-| CDN | Cache public/thumbnailed assets; private files use short-lived signed URLs |
+| Component      | Responsibility                                                             |
+| -------------- | -------------------------------------------------------------------------- |
+| File API       | Authorize, check quota, generate presigned PUT/GET, record metadata        |
+| Object storage | Durably store bytes; multipart upload for large files; lifecycle rules     |
+| PostgreSQL     | Authoritative metadata, ownership, status                                  |
+| Workers        | Virus scan, thumbnail generation, checksum verification, lifecycle purge   |
+| Redis queue    | Decouple post-upload processing from the request                           |
+| CDN            | Cache public/thumbnailed assets; private files use short-lived signed URLs |
 
 **Presigned URL rule:** the server signs the object key, expiry and allowed method with its secret. The client never receives storage credentials. Expiry should be short (5–15 min).
 
@@ -142,29 +146,29 @@ flowchart LR
 
 ## 10. Progressive Scaling Strategy
 
-| Users | Bottleneck | Change | Cost / trade-off |
-| --- | --- | --- | --- |
-| 50 | None | Single Node/Express + local MinIO + Postgres metadata | Single node durability risk |
-| 5,000 | App bandwidth if bytes proxied | Presigned direct upload/download from day one | Requires CORS and careful URL expiry |
-| 50,000 | Upload stalls on poor networks | Multipart upload with resumable parts | More client complexity |
-| 500,000 | Thumbnail work blocks API | Redis/RabbitMQ queue + workers; CDN for thumbnails | Eventual visibility, more infra |
+| Users     | Bottleneck                       | Change                                                               | Cost / trade-off                                       |
+| --------- | -------------------------------- | -------------------------------------------------------------------- | ------------------------------------------------------ |
+| 50        | None                             | Single Node/Express + local MinIO + Postgres metadata                | Single node durability risk                            |
+| 5,000     | App bandwidth if bytes proxied   | Presigned direct upload/download from day one                        | Requires CORS and careful URL expiry                   |
+| 50,000    | Upload stalls on poor networks   | Multipart upload with resumable parts                                | More client complexity                                 |
+| 500,000   | Thumbnail work blocks API        | Redis/RabbitMQ queue + workers; CDN for thumbnails                   | Eventual visibility, more infra                        |
 | 5,000,000 | Storage cost and egress dominate | Tiered storage (hot/cold), lifecycle policies, regional buckets, CDN | Retrieval latency for cold tiers, data residency rules |
 
 Even at 5M users we do not store blobs in Postgres: row bloat destroys backup/index performance and makes replication expensive.
 
 ## 11. Failure Scenarios and Reliability
 
-| Scenario | Handling |
-| --- | --- |
-| Duplicate upload request | Idempotency key → same `fileId` and same presigned URL |
-| Client uploads but never calls complete | Sweeper marks pending rows older than 1 h and deletes orphan objects |
-| Complete called but object missing | Return 409; client retries upload |
-| Checksum mismatch | Mark `failed`, delete object, alert |
-| Presigned URL replay | Short expiry + single object key; overwrites are harmless within the same file |
-| Object storage outage | Uploads fail with 503; existing downloads via CDN may continue |
-| DB down | Do not issue URLs we cannot track; fail closed |
-| Quota race (parallel uploads) | Atomic counter update in Postgres or Redis with rollback on failure |
-| Accidental delete | Soft delete + delayed physical purge |
+| Scenario                                | Handling                                                                       |
+| --------------------------------------- | ------------------------------------------------------------------------------ |
+| Duplicate upload request                | Idempotency key → same `fileId` and same presigned URL                         |
+| Client uploads but never calls complete | Sweeper marks pending rows older than 1 h and deletes orphan objects           |
+| Complete called but object missing      | Return 409; client retries upload                                              |
+| Checksum mismatch                       | Mark `failed`, delete object, alert                                            |
+| Presigned URL replay                    | Short expiry + single object key; overwrites are harmless within the same file |
+| Object storage outage                   | Uploads fail with 503; existing downloads via CDN may continue                 |
+| DB down                                 | Do not issue URLs we cannot track; fail closed                                 |
+| Quota race (parallel uploads)           | Atomic counter update in Postgres or Redis with rollback on failure            |
+| Accidental delete                       | Soft delete + delayed physical purge                                           |
 
 ## 12. Security Considerations
 
@@ -184,13 +188,13 @@ Even at 5M users we do not store blobs in Postgres: row bloat destroys backup/in
 
 ## 14. Architecture Trade-offs
 
-| Decision | Alternative | When each wins |
-| --- | --- | --- |
-| Object store + metadata DB | Blobs in Postgres | Object store wins beyond a few MB; DB blobs simplify tiny internal apps |
-| Presigned URL | Proxy through API | Proxy adds control and logging but wastes app bandwidth |
-| Soft delete | Hard delete | Soft delete permits recovery; hard delete is simpler and cheaper |
-| Multipart always | Single PUT | Multipart for >100 MB; single PUT is simpler for small files |
-| CDN for private files | Signed URL only | CDN reduces latency for public assets; private signed URLs avoid caching sensitive bytes |
+| Decision                   | Alternative       | When each wins                                                                           |
+| -------------------------- | ----------------- | ---------------------------------------------------------------------------------------- |
+| Object store + metadata DB | Blobs in Postgres | Object store wins beyond a few MB; DB blobs simplify tiny internal apps                  |
+| Presigned URL              | Proxy through API | Proxy adds control and logging but wastes app bandwidth                                  |
+| Soft delete                | Hard delete       | Soft delete permits recovery; hard delete is simpler and cheaper                         |
+| Multipart always           | Single PUT        | Multipart for >100 MB; single PUT is simpler for small files                             |
+| CDN for private files      | Signed URL only   | CDN reduces latency for public assets; private signed URLs avoid caching sensitive bytes |
 
 ## 15. Interview Follow-up Questions
 

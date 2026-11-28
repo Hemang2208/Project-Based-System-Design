@@ -17,22 +17,26 @@ Design the traffic distribution layer for a web application: spread requests acr
 ## 3. Requirements and Assumptions
 
 **Functional**
+
 - Distribute HTTP/HTTPS traffic across N app instances.
 - Health-check and evict unhealthy instances; re-add when healthy.
 - Support weighted routing for canary deployments.
 - Preserve client IP for logging and rate limiting.
 
 **Non-functional**
+
 - Balancer itself must not be a single point of failure.
 - Added latency < 1 ms.
 - No request loss during a rolling deploy.
 
 **Assumptions**
+
 - App instances are stateless except for sessions stored in Redis.
 - One region at MVP; multi-region later.
 - Nginx or a managed ALB/NLB is acceptable.
 
 **Clarifying questions**
+
 1. Is traffic HTTP/HTTPS only, or also TCP/WebSocket? → both, WebSocket needs upgrade support.
 2. Do we need session affinity? → prefer shared sessions; avoid affinity.
 3. Is this on-prem (Nginx/HAProxy) or cloud (ALB)? → decide based on ops capacity.
@@ -111,22 +115,22 @@ flowchart LR
 
 ## 8. Detailed Component Design
 
-| Component | Responsibility |
-| --- | --- |
-| DNS | Coarse geographic distribution; TTL controls failover speed |
-| CDN | Static assets and cacheable GETs; absorbs most bytes |
-| Load balancer | L7 routing, TLS termination, health checks, retries, rate limiting |
-| App instances | Stateless request handling; scale horizontally |
-| Redis | Shared sessions, rate-limit counters, cache |
-| PostgreSQL + pooler | Durable state with bounded connections |
+| Component           | Responsibility                                                     |
+| ------------------- | ------------------------------------------------------------------ |
+| DNS                 | Coarse geographic distribution; TTL controls failover speed        |
+| CDN                 | Static assets and cacheable GETs; absorbs most bytes               |
+| Load balancer       | L7 routing, TLS termination, health checks, retries, rate limiting |
+| App instances       | Stateless request handling; scale horizontally                     |
+| Redis               | Shared sessions, rate-limit counters, cache                        |
+| PostgreSQL + pooler | Durable state with bounded connections                             |
 
 **Algorithms**
 
-| Algorithm | Use when |
-| --- | --- |
-| Round robin | Homogeneous instances and similar request cost |
-| Least connections | Requests have variable duration (LLM calls, WebSockets) |
-| Weighted | Canary or mixed instance sizes |
+| Algorithm          | Use when                                                             |
+| ------------------ | -------------------------------------------------------------------- |
+| Round robin        | Homogeneous instances and similar request cost                       |
+| Least connections  | Requests have variable duration (LLM calls, WebSockets)              |
+| Weighted           | Canary or mixed instance sizes                                       |
 | Consistent hashing | Cache locality matters; a node change remaps only a fraction of keys |
 
 ## 9. End-to-End Data Flow
@@ -142,28 +146,28 @@ flowchart LR
 
 ## 10. Progressive Scaling Strategy
 
-| Users | Bottleneck | Change | Cost / trade-off |
-| --- | --- | --- | --- |
-| 50 | None | One Nginx container + one app instance | Single point of failure |
-| 5,000 | App process saturation | 2–3 app instances behind Nginx round robin; shared Redis sessions | Need stateless app discipline |
-| 50,000 | Uneven request duration | Least-connections algorithm; Postgres pooler; CDN for static assets | More infra, config complexity |
-| 500,000 | One balancer/AZ is a risk | Two balancers across AZs, DNS failover, health checks, connection draining | Cross-AZ traffic cost, failover testing |
+| Users     | Bottleneck                           | Change                                                                                              | Cost / trade-off                        |
+| --------- | ------------------------------------ | --------------------------------------------------------------------------------------------------- | --------------------------------------- |
+| 50        | None                                 | One Nginx container + one app instance                                                              | Single point of failure                 |
+| 5,000     | App process saturation               | 2–3 app instances behind Nginx round robin; shared Redis sessions                                   | Need stateless app discipline           |
+| 50,000    | Uneven request duration              | Least-connections algorithm; Postgres pooler; CDN for static assets                                 | More infra, config complexity           |
+| 500,000   | One balancer/AZ is a risk            | Two balancers across AZs, DNS failover, health checks, connection draining                          | Cross-AZ traffic cost, failover testing |
 | 5,000,000 | Global latency and regional failures | Multi-region anycast, regional Pods with local data replicas, consistent hashing for cache locality | Data consistency and operational burden |
 
 Do not add multiple balancers at 5,000 users "for HA" unless the deployment actually has two hosts — a second Nginx on the same machine is not high availability.
 
 ## 11. Failure Scenarios and Reliability
 
-| Scenario | Handling |
-| --- | --- |
-| App instance crash | Health check fails → evict; in-flight requests get 502, client retries idempotent request |
-| Balancer crash | Second balancer + DNS/VRRP failover |
-| Sticky session lost | Shared sessions in Redis make this harmless |
-| Slow app (LLM call) blocks connections | Separate long-job pool; WebSocket upgrade path; tuned timeouts |
-| Health check flapping | Require N consecutive failures; graceful drain before removal |
-| Retry storms | Balancer retries only idempotent methods; client backoff with jitter |
-| Redis down | Sessions fail; fall back to signed tokens or degrade gracefully |
-| Deploy with bad version | Canary weight 1%, error-rate alert auto-rollback |
+| Scenario                               | Handling                                                                                  |
+| -------------------------------------- | ----------------------------------------------------------------------------------------- |
+| App instance crash                     | Health check fails → evict; in-flight requests get 502, client retries idempotent request |
+| Balancer crash                         | Second balancer + DNS/VRRP failover                                                       |
+| Sticky session lost                    | Shared sessions in Redis make this harmless                                               |
+| Slow app (LLM call) blocks connections | Separate long-job pool; WebSocket upgrade path; tuned timeouts                            |
+| Health check flapping                  | Require N consecutive failures; graceful drain before removal                             |
+| Retry storms                           | Balancer retries only idempotent methods; client backoff with jitter                      |
+| Redis down                             | Sessions fail; fall back to signed tokens or degrade gracefully                           |
+| Deploy with bad version                | Canary weight 1%, error-rate alert auto-rollback                                          |
 
 ## 12. Security Considerations
 
@@ -182,13 +186,13 @@ Do not add multiple balancers at 5,000 users "for HA" unless the deployment actu
 
 ## 14. Architecture Trade-offs
 
-| Decision | Alternative | When each wins |
-| --- | --- | --- |
-| Nginx | Managed ALB | Nginx gives control and low cost; managed LB wins on ops and HA |
-| L7 | L4 | L7 routes by path/header and terminates TLS; L4 is faster but blind |
-| Shared sessions | Sticky sessions | Shared survives node loss; sticky is simpler for a single-node MVP |
-| Least connections | Round robin | Least connections for variable-duration work; round robin for uniform REST |
-| Multiple AZs | Single host | HA costs more; justified when downtime has real cost |
+| Decision          | Alternative     | When each wins                                                             |
+| ----------------- | --------------- | -------------------------------------------------------------------------- |
+| Nginx             | Managed ALB     | Nginx gives control and low cost; managed LB wins on ops and HA            |
+| L7                | L4              | L7 routes by path/header and terminates TLS; L4 is faster but blind        |
+| Shared sessions   | Sticky sessions | Shared survives node loss; sticky is simpler for a single-node MVP         |
+| Least connections | Round robin     | Least connections for variable-duration work; round robin for uniform REST |
+| Multiple AZs      | Single host     | HA costs more; justified when downtime has real cost                       |
 
 ## 15. Interview Follow-up Questions
 

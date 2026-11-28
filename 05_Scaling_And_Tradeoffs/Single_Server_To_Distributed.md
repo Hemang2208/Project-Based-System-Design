@@ -17,21 +17,25 @@ Explain how to evolve a working single-server application into a distributed sys
 ## 3. Requirements and Assumptions
 
 **Functional**
+
 - Same product behaviour while traffic grows.
 - No downtime for common deploys after the first split.
 - Background work must not block user requests.
 
 **Non-functional**
+
 - p95 < 300 ms for interactive requests after the distributed stage.
 - 99.9% monthly availability at 500k users; higher only if business justifies it.
 - Clear rollback for every migration step.
 
 **Assumptions**
+
 - Initial stack: one app process + one relational DB on one machine.
 - App is mostly stateless except sessions/uploads.
 - Growth path is read-heavy at first, then write-heavy.
 
 **Clarifying questions**
+
 1. Is the current pain latency, uptime or deploy coupling? → latency first.
 2. Are sessions in local memory? → yes, must move to Redis or signed tokens.
 3. Is the DB the bottleneck? → usually yes first.
@@ -121,15 +125,15 @@ flowchart LR
 
 ## 8. Detailed Component Design
 
-| Component | Responsibility |
-| --- | --- |
-| LB | TLS termination, health checks, round-robin, drain connections on deploy |
-| App replicas | Stateless request handling; no local session/user cache as truth |
-| Redis | Sessions/cache/rate limits; short TTLs |
-| Primary DB | Writes and strong-consistency reads |
-| Read replica | Reports/search reads; lag tolerated |
-| Queue + workers | Email, indexing, billing; retry with backoff |
-| Outbox | Durable event handoff from DB to queue |
+| Component       | Responsibility                                                           |
+| --------------- | ------------------------------------------------------------------------ |
+| LB              | TLS termination, health checks, round-robin, drain connections on deploy |
+| App replicas    | Stateless request handling; no local session/user cache as truth         |
+| Redis           | Sessions/cache/rate limits; short TTLs                                   |
+| Primary DB      | Writes and strong-consistency reads                                      |
+| Read replica    | Reports/search reads; lag tolerated                                      |
+| Queue + workers | Email, indexing, billing; retry with backoff                             |
+| Outbox          | Durable event handoff from DB to queue                                   |
 
 **Order of extraction:** measure → index/query fix → connection pool → cache → app replicas + LB → read replica → queue → service split.
 
@@ -146,29 +150,29 @@ flowchart LR
 
 ## 10. Progressive Scaling Strategy
 
-| Users | Bottleneck | Change | Cost / trade-off |
-| --- | --- | --- | --- |
-| 50 | None | One app + one Postgres on one box | Single point of failure |
-| 5,000 | Slow queries / connections | Indexes, query fixes, connection pool, cache | Cache invalidation complexity |
-| 50,000 | App CPU and deploys | 3 stateless replicas + LB + Redis sessions | Need health checks and shared state |
-| 500,000 | Read load / write spikes | DB read replica, queue + workers, partitioned hot tables | Replica lag and eventual consistency |
-| 5,000,000 | Org ownership and blast radius | Domain services, sharded DB, multi-AZ, regional routing | Distributed-system ops cost |
+| Users     | Bottleneck                     | Change                                                   | Cost / trade-off                     |
+| --------- | ------------------------------ | -------------------------------------------------------- | ------------------------------------ |
+| 50        | None                           | One app + one Postgres on one box                        | Single point of failure              |
+| 5,000     | Slow queries / connections     | Indexes, query fixes, connection pool, cache             | Cache invalidation complexity        |
+| 50,000    | App CPU and deploys            | 3 stateless replicas + LB + Redis sessions               | Need health checks and shared state  |
+| 500,000   | Read load / write spikes       | DB read replica, queue + workers, partitioned hot tables | Replica lag and eventual consistency |
+| 5,000,000 | Org ownership and blast radius | Domain services, sharded DB, multi-AZ, regional routing  | Distributed-system ops cost          |
 
 Do not split into microservices at 50k users if the pain is a missing index; that moves the bottleneck rather than fixing it.
 
 ## 11. Failure Scenarios and Reliability
 
-| Scenario | Handling |
-| --- | --- |
-| App replica crash | LB health check removes it; others serve |
-| Redis down | Degrade to DB reads with rate limit; sessions via signed token |
-| Primary DB down | Failover to promoted replica; brief write unavailability |
-| Read replica lag | Sensitive reads to primary; show staleness indicator |
-| Queue backlog | Scale workers; alert on oldest job age |
-| Duplicate request | Idempotency key + unique DB constraint |
-| Deploy bug | Canary one replica; rollback by shifting LB weight |
-| Split-brain after failover | Fencing token; only one primary accepts writes |
-| Cache stampede | TTL jitter, request coalescing, stale-while-revalidate |
+| Scenario                   | Handling                                                       |
+| -------------------------- | -------------------------------------------------------------- |
+| App replica crash          | LB health check removes it; others serve                       |
+| Redis down                 | Degrade to DB reads with rate limit; sessions via signed token |
+| Primary DB down            | Failover to promoted replica; brief write unavailability       |
+| Read replica lag           | Sensitive reads to primary; show staleness indicator           |
+| Queue backlog              | Scale workers; alert on oldest job age                         |
+| Duplicate request          | Idempotency key + unique DB constraint                         |
+| Deploy bug                 | Canary one replica; rollback by shifting LB weight             |
+| Split-brain after failover | Fencing token; only one primary accepts writes                 |
+| Cache stampede             | TTL jitter, request coalescing, stale-while-revalidate         |
 
 ## 12. Security Considerations
 
@@ -187,14 +191,14 @@ Do not split into microservices at 50k users if the pain is a missing index; tha
 
 ## 14. Architecture Trade-offs
 
-| Decision | Alternative | When each wins |
-| --- | --- | --- |
-| Optimise first | Add replicas | Optimise fixes real query cost; replicas hide it |
-| Stateless app | Local sessions | Stateless scales behind LB; local is simpler on one box |
-| Cache | No cache | Cache cuts DB load; adds invalidation bugs |
-| Read replica | Sharding | Replica is cheap for reads; sharding needed for write scale |
-| Queue | Sync work | Queue smooths spikes; sync is simpler and observable |
-| Services | Modular monolith | Services isolate teams; monolith is easier to debug early |
+| Decision       | Alternative      | When each wins                                              |
+| -------------- | ---------------- | ----------------------------------------------------------- |
+| Optimise first | Add replicas     | Optimise fixes real query cost; replicas hide it            |
+| Stateless app  | Local sessions   | Stateless scales behind LB; local is simpler on one box     |
+| Cache          | No cache         | Cache cuts DB load; adds invalidation bugs                  |
+| Read replica   | Sharding         | Replica is cheap for reads; sharding needed for write scale |
+| Queue          | Sync work        | Queue smooths spikes; sync is simpler and observable        |
+| Services       | Modular monolith | Services isolate teams; monolith is easier to debug early   |
 
 ## 15. Interview Follow-up Questions
 

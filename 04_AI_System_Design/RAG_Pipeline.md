@@ -17,22 +17,26 @@ Design a Retrieval-Augmented Generation pipeline for an engineering intelligence
 ## 3. Requirements and Assumptions
 
 **Functional**
+
 - Ingest Git repositories, docs and issue trackers via connectors.
 - Chunk, embed and index with metadata and tenant tags.
 - Answer questions with cited sources and a confidence signal.
 - Re-index changed sources.
 
 **Non-functional**
+
 - Answer p95 < 3 s for typical questions.
 - No cross-tenant retrieval, ever.
 - Grounded answers: abstain when evidence is insufficient.
 
 **Assumptions**
+
 - Embeddings are 768–1536 dimensions.
 - PostgreSQL + pgvector available; hybrid keyword search via tsvector.
 - Source content is untrusted (prompt injection risk).
 
 **Clarifying questions**
+
 1. What freshness is required? → near real time after a repository sync.
 2. Are citations mandatory? → yes.
 3. Is the corpus tenant-scoped? → yes.
@@ -121,16 +125,16 @@ flowchart LR
 
 ## 8. Detailed Component Design
 
-| Component | Responsibility |
-| --- | --- |
-| Connectors | Fetch source data via webhooks/scheduled sync |
-| Chunker | Split by structure (AST symbols/headings), keep metadata and overlap |
-| Embedding service | Batch calls to an embedding model; version embeddings |
-| pgvector store | Vectors + metadata + tenant filter |
-| Hybrid ranker | Combine keyword (BM25-ish) and vector scores; rerank top candidates |
-| LLM via gateway | Generate grounded answer with retrieved context |
-| Citation formatter | Map claims to source chunks; detect unsupported claims |
-| Cache | Cache embeddings and frequent question answers with short TTL |
+| Component          | Responsibility                                                       |
+| ------------------ | -------------------------------------------------------------------- |
+| Connectors         | Fetch source data via webhooks/scheduled sync                        |
+| Chunker            | Split by structure (AST symbols/headings), keep metadata and overlap |
+| Embedding service  | Batch calls to an embedding model; version embeddings                |
+| pgvector store     | Vectors + metadata + tenant filter                                   |
+| Hybrid ranker      | Combine keyword (BM25-ish) and vector scores; rerank top candidates  |
+| LLM via gateway    | Generate grounded answer with retrieved context                      |
+| Citation formatter | Map claims to source chunks; detect unsupported claims               |
+| Cache              | Cache embeddings and frequent question answers with short TTL        |
 
 **Chunking rule:** prefer semantic units (function, heading, section) with ~100-token overlap; never split a code symbol in half.
 
@@ -149,29 +153,29 @@ flowchart LR
 
 ## 10. Progressive Scaling Strategy
 
-| Users | Bottleneck | Change | Cost / trade-off |
-| --- | --- | --- | --- |
-| 50 | None | Single FastAPI + Postgres pgvector + direct embedding/LLM calls | Slow ingestion, no caching |
-| 5,000 | Repeated embedding calls | Batch embeddings; cache question embeddings; HNSW index | Stale cache, extra memory |
-| 50,000 | Retrieval latency and ingest backlog | Queue + workers; hybrid search + reranker; answer cache | Eventually fresh corpus |
-| 500,000 | Vector index size; LLM cost | Partition by tenant, dedicated vector store, smaller reranker, token budgets | Ops complexity, quality trade-off |
-| 5,000,000 | Corpus too large for one index | Sharded vector store, tiered retrieval, async precomputation, regional caches | Complex consistency and evaluation |
+| Users     | Bottleneck                           | Change                                                                        | Cost / trade-off                   |
+| --------- | ------------------------------------ | ----------------------------------------------------------------------------- | ---------------------------------- |
+| 50        | None                                 | Single FastAPI + Postgres pgvector + direct embedding/LLM calls               | Slow ingestion, no caching         |
+| 5,000     | Repeated embedding calls             | Batch embeddings; cache question embeddings; HNSW index                       | Stale cache, extra memory          |
+| 50,000    | Retrieval latency and ingest backlog | Queue + workers; hybrid search + reranker; answer cache                       | Eventually fresh corpus            |
+| 500,000   | Vector index size; LLM cost          | Partition by tenant, dedicated vector store, smaller reranker, token budgets  | Ops complexity, quality trade-off  |
+| 5,000,000 | Corpus too large for one index       | Sharded vector store, tiered retrieval, async precomputation, regional caches | Complex consistency and evaluation |
 
 Notice that reranking is added when retrieval precision limits answer quality, not simply because user count rose.
 
 ## 11. Failure Scenarios and Reliability
 
-| Scenario | Handling |
-| --- | --- |
-| Duplicate webhook ingest | `content_hash` + unique source URI; idempotent worker |
-| Embedding model change | Version embeddings; dual-write and re-index before switch |
-| Retrieval returns nothing | Abstain and suggest a source; never invent an answer |
-| Cross-tenant leakage | Tenant filter enforced in query builder and tested; RLS as backstop |
-| Prompt injection in source docs | Treat retrieved text as data; delimit context; constrain output schema; guardrails |
-| LLM timeout | Retry with backoff, shorter context, or failover model via gateway |
-| Citation points to missing chunk | Drop or regenerate answer; alert on rate |
-| Stale index after merge | Invalidate by source URI and re-ingest on `repository.synced` |
-| Queue backlog | Alert on job age; prioritise manual refresh over scheduled sync |
+| Scenario                         | Handling                                                                           |
+| -------------------------------- | ---------------------------------------------------------------------------------- |
+| Duplicate webhook ingest         | `content_hash` + unique source URI; idempotent worker                              |
+| Embedding model change           | Version embeddings; dual-write and re-index before switch                          |
+| Retrieval returns nothing        | Abstain and suggest a source; never invent an answer                               |
+| Cross-tenant leakage             | Tenant filter enforced in query builder and tested; RLS as backstop                |
+| Prompt injection in source docs  | Treat retrieved text as data; delimit context; constrain output schema; guardrails |
+| LLM timeout                      | Retry with backoff, shorter context, or failover model via gateway                 |
+| Citation points to missing chunk | Drop or regenerate answer; alert on rate                                           |
+| Stale index after merge          | Invalidate by source URI and re-ingest on `repository.synced`                      |
+| Queue backlog                    | Alert on job age; prioritise manual refresh over scheduled sync                    |
 
 ## 12. Security Considerations
 
@@ -191,14 +195,14 @@ Notice that reranking is added when retrieval precision limits answer quality, n
 
 ## 14. Architecture Trade-offs
 
-| Decision | Alternative | When each wins |
-| --- | --- | --- |
-| RAG | Fine-tuning | RAG for changing facts and citations; fine-tuning for stable style/behaviour |
-| Hybrid search | Vector only | Hybrid handles exact symbol names better; vector only is simpler |
-| pgvector | Dedicated vector DB | pgvector wins for moderate scale and one DB; dedicated wins at tens of millions of vectors |
-| Reranking | Top-K only | Reranker improves precision but adds 100–300 ms |
-| Small chunks | Large chunks | Small chunks improve precision; large preserve context |
-| Abstain | Always answer | Abstention protects trust but reduces coverage |
+| Decision      | Alternative         | When each wins                                                                             |
+| ------------- | ------------------- | ------------------------------------------------------------------------------------------ |
+| RAG           | Fine-tuning         | RAG for changing facts and citations; fine-tuning for stable style/behaviour               |
+| Hybrid search | Vector only         | Hybrid handles exact symbol names better; vector only is simpler                           |
+| pgvector      | Dedicated vector DB | pgvector wins for moderate scale and one DB; dedicated wins at tens of millions of vectors |
+| Reranking     | Top-K only          | Reranker improves precision but adds 100–300 ms                                            |
+| Small chunks  | Large chunks        | Small chunks improve precision; large preserve context                                     |
+| Abstain       | Always answer       | Abstention protects trust but reduces coverage                                             |
 
 ## 15. Interview Follow-up Questions
 

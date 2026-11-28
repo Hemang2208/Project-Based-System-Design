@@ -17,21 +17,25 @@ Design a database strategy that keeps an application fast and correct as traffic
 ## 3. Requirements and Assumptions
 
 **Functional**
+
 - Support CRUD for users, projects, tasks and events.
 - Read-heavy workload (≈ 80–90% reads) with occasional complex aggregations.
 - Multi-tenant with strict isolation.
 
 **Non-functional**
+
 - p95 read < 100 ms, p95 write < 200 ms.
 - No cross-tenant data access; ACID for financial/critical writes.
 - Backups and point-in-time recovery.
 
 **Assumptions**
+
 - PostgreSQL primary with PgBouncer; Redis for cache and sessions.
 - Rows are small; no large blobs in the DB.
 - Schema migrations are reviewed and online.
 
 **Clarifying questions**
+
 1. What is the actual read/write ratio and query pattern? → measure, don't guess.
 2. Is stale read acceptable on some endpoints? → yes for analytics, no for balances.
 3. How much data will accumulate in a year? → estimated below.
@@ -77,6 +81,7 @@ CREATE INDEX idx_projects_owner ON projects(owner_id) WHERE status='active';
 ```
 
 **Index principles**
+
 - Index for actual `WHERE` + `ORDER BY` patterns; composite column order matters.
 - Partial indexes for common filters (`status='active'`) reduce size.
 - `EXPLAIN (ANALYZE, BUFFERS)` is the diagnostic tool; look for sequential scans on large tables.
@@ -109,14 +114,14 @@ flowchart LR
 
 ## 8. Detailed Component Design
 
-| Component | Responsibility |
-| --- | --- |
-| Primary | All writes and read-your-writes reads |
-| Replicas | Scale reads; isolate analytics; serve as failover candidates |
-| PgBouncer | Transaction pooling, bound connection count |
-| Redis | Absorb hot reads before the DB |
-| Partitioned tables | Keep indexes small and enable cheap archival |
-| Backup/PITR | Base backups + WAL archiving; restore drills |
+| Component          | Responsibility                                               |
+| ------------------ | ------------------------------------------------------------ |
+| Primary            | All writes and read-your-writes reads                        |
+| Replicas           | Scale reads; isolate analytics; serve as failover candidates |
+| PgBouncer          | Transaction pooling, bound connection count                  |
+| Redis              | Absorb hot reads before the DB                               |
+| Partitioned tables | Keep indexes small and enable cheap archival                 |
+| Backup/PITR        | Base backups + WAL archiving; restore drills                 |
 
 **Replication lag:** replicas are asynchronous by default. If a user writes then immediately reads from a replica, they may see old data. Solutions: route that user's read to primary for a short window (session pin), or wait for LSN catch-up.
 
@@ -131,29 +136,29 @@ flowchart LR
 
 ## 10. Progressive Scaling Strategy
 
-| Users | Bottleneck | Change | Cost / trade-off |
-| --- | --- | --- | --- |
-| 50 | None | One Postgres, direct connections, daily pg_dump | Single point of failure |
-| 5,000 | Repeated hot reads | Add indexes + Redis cache; PgBouncer with pool size 20 | Cache staleness; pool tuning |
-| 50,000 | Read QPS and analytics load | 1–2 read replicas; route stale-tolerant reads; connection pooler | Replication lag, routing logic |
-| 500,000 | Large table indexes; slow aggregations | Partition large event tables by time/tenant; dedicated analytics replica | Migration complexity, cross-partition queries |
-| 5,000,000 | Write throughput on one primary | Shard by `tenant_id` with a routing directory; or move to a distributed SQL service | Cross-shard joins/transactions hard; ops cost high |
+| Users     | Bottleneck                             | Change                                                                              | Cost / trade-off                                   |
+| --------- | -------------------------------------- | ----------------------------------------------------------------------------------- | -------------------------------------------------- |
+| 50        | None                                   | One Postgres, direct connections, daily pg_dump                                     | Single point of failure                            |
+| 5,000     | Repeated hot reads                     | Add indexes + Redis cache; PgBouncer with pool size 20                              | Cache staleness; pool tuning                       |
+| 50,000    | Read QPS and analytics load            | 1–2 read replicas; route stale-tolerant reads; connection pooler                    | Replication lag, routing logic                     |
+| 500,000   | Large table indexes; slow aggregations | Partition large event tables by time/tenant; dedicated analytics replica            | Migration complexity, cross-partition queries      |
+| 5,000,000 | Write throughput on one primary        | Shard by `tenant_id` with a routing directory; or move to a distributed SQL service | Cross-shard joins/transactions hard; ops cost high |
 
 Note the order: indexes and queries first, then pooling, then cache, then replicas, then partitioning, and only then sharding. Many teams never need sharding.
 
 ## 11. Failure Scenarios and Reliability
 
-| Scenario | Handling |
-| --- | --- |
-| Slow query after deploy | `EXPLAIN ANALYZE`; check new index/plan; rollback migration if needed |
-| Connection exhaustion | PgBouncer with waiting queue alert; cap app pool sizes |
-| Replication lag spike | Route critical reads to primary; alert; isolate analytics replica |
-| Primary failure | Promote replica; accept brief write outage; reconnect via pooler |
-| Replication break | Alert on lag; rebuild replica; never silently serve very stale data |
-| Bad migration locks table | Use online migration tools, short transactions, lock timeout |
-| Index bloat | Monitor index size; `REINDEX CONCURRENTLY` |
-| Disk full | Alerts at 70/80/90%; partition archival; WAL retention checks |
-| Accidental DELETE | PITR restore to a scratch instance; audit and access controls |
+| Scenario                  | Handling                                                              |
+| ------------------------- | --------------------------------------------------------------------- |
+| Slow query after deploy   | `EXPLAIN ANALYZE`; check new index/plan; rollback migration if needed |
+| Connection exhaustion     | PgBouncer with waiting queue alert; cap app pool sizes                |
+| Replication lag spike     | Route critical reads to primary; alert; isolate analytics replica     |
+| Primary failure           | Promote replica; accept brief write outage; reconnect via pooler      |
+| Replication break         | Alert on lag; rebuild replica; never silently serve very stale data   |
+| Bad migration locks table | Use online migration tools, short transactions, lock timeout          |
+| Index bloat               | Monitor index size; `REINDEX CONCURRENTLY`                            |
+| Disk full                 | Alerts at 70/80/90%; partition archival; WAL retention checks         |
+| Accidental DELETE         | PITR restore to a scratch instance; audit and access controls         |
 
 ## 12. Security Considerations
 
@@ -172,14 +177,14 @@ Note the order: indexes and queries first, then pooling, then cache, then replic
 
 ## 14. Architecture Trade-offs
 
-| Decision | Alternative | When each wins |
-| --- | --- | --- |
-| Vertical scale first | Shard immediately | Bigger instance is cheap and safe until it isn't; sharding is a last resort |
-| Read replicas | Cache everything | Replicas handle diverse reads and analytics; cache wins for a few hot keys |
-| PgBouncer | Direct connections | Pooler bounds connections; direct is simpler at low scale |
-| Partitioning | Sharding | Partitioning stays in one DB; sharding spreads writes but complicates queries |
-| SQL | MongoDB | SQL wins for ACID + joins; document store for flexible schema and nested reads |
-| Sync replica | Async replica | Sync avoids stale reads but raises write latency and availability risk |
+| Decision             | Alternative        | When each wins                                                                 |
+| -------------------- | ------------------ | ------------------------------------------------------------------------------ |
+| Vertical scale first | Shard immediately  | Bigger instance is cheap and safe until it isn't; sharding is a last resort    |
+| Read replicas        | Cache everything   | Replicas handle diverse reads and analytics; cache wins for a few hot keys     |
+| PgBouncer            | Direct connections | Pooler bounds connections; direct is simpler at low scale                      |
+| Partitioning         | Sharding           | Partitioning stays in one DB; sharding spreads writes but complicates queries  |
+| SQL                  | MongoDB            | SQL wins for ACID + joins; document store for flexible schema and nested reads |
+| Sync replica         | Async replica      | Sync avoids stale reads but raises write latency and availability risk         |
 
 ## 15. Interview Follow-up Questions
 

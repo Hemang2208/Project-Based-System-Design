@@ -17,22 +17,26 @@ Design a single governed entry point for all LLM traffic: provider abstraction, 
 ## 3. Requirements and Assumptions
 
 **Functional**
+
 - `POST /v1/inferences` with prompt, model preference, tools and tenant context.
 - Route to supported providers; normalize request/response shapes.
 - Stream tokens over SSE; enforce quotas and token caps.
 - Version prompts and record evaluation IDs.
 
 **Non-functional**
+
 - Gateway overhead < 50 ms excluding model latency.
 - No secret leakage; provider keys server-side only.
 - Provider failure should not take down the product.
 
 **Assumptions**
+
 - Providers: OpenAI, Anthropic, Bedrock, Azure OpenAI, Vertex; optional local models for gated use.
 - Requests are multi-second, I/O-bound.
 - Tenants have monthly token budgets.
 
 **Clarifying questions**
+
 1. Do we need strict model pinning for reproducibility? → yes via prompt+model version.
 2. Is fallback automatic or opt-in? → opt-in per policy.
 3. Do we stream? → yes for chat, no for batch jobs.
@@ -122,15 +126,15 @@ flowchart LR
 
 ## 8. Detailed Component Design
 
-| Component | Responsibility |
-| --- | --- |
-| Gateway | Single API, request validation, correlation IDs |
-| Quota enforcer | Check monthly tokens and per-minute concurrency via Redis |
-| Prompt registry | Versioned templates/schemas; reproducible prompts |
-| Model router | Choose provider by capability, cost, latency policy |
-| Guardrails | Input/output validation, injection defence, PII redaction, tool allowlist |
-| Provider adapters | Normalize SDK differences and streaming formats |
-| Logging | Token usage, latency, status, model version |
+| Component         | Responsibility                                                            |
+| ----------------- | ------------------------------------------------------------------------- |
+| Gateway           | Single API, request validation, correlation IDs                           |
+| Quota enforcer    | Check monthly tokens and per-minute concurrency via Redis                 |
+| Prompt registry   | Versioned templates/schemas; reproducible prompts                         |
+| Model router      | Choose provider by capability, cost, latency policy                       |
+| Guardrails        | Input/output validation, injection defence, PII redaction, tool allowlist |
+| Provider adapters | Normalize SDK differences and streaming formats                           |
+| Logging           | Token usage, latency, status, model version                               |
 
 **Concurrency math:** with 5 s latency and 6 RPS, need ≥30 in-flight slots. Set a per-tenant concurrency cap and a global cap; excess requests wait briefly or get 429.
 
@@ -148,28 +152,28 @@ flowchart LR
 
 ## 10. Progressive Scaling Strategy
 
-| Users | Bottleneck | Change | Cost / trade-off |
-| --- | --- | --- | --- |
-| 50 | None | Direct provider SDK in one service | Secrets scattered, no governance |
-| 5,000 | Cost surprise and slow calls in request path | Gateway + async queue + token caps; prompt registry | Extra hop, eventual results |
-| 50,000 | Provider rate limits; concurrency | Redis quotas, priority lanes, streaming SSE, fallback policy | More config, policy bugs possible |
-| 500,000 | Multi-provider divergence | Provider abstraction with normalized schemas, cost-based routing, dedicated workers | Higher ops and evaluation burden |
-| 5,000,000 | Global capacity and spend | Regional gateways, provider failover contracts, budget circuit breakers, model distillation | Complex governance, quality regression risk |
+| Users     | Bottleneck                                   | Change                                                                                      | Cost / trade-off                            |
+| --------- | -------------------------------------------- | ------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| 50        | None                                         | Direct provider SDK in one service                                                          | Secrets scattered, no governance            |
+| 5,000     | Cost surprise and slow calls in request path | Gateway + async queue + token caps; prompt registry                                         | Extra hop, eventual results                 |
+| 50,000    | Provider rate limits; concurrency            | Redis quotas, priority lanes, streaming SSE, fallback policy                                | More config, policy bugs possible           |
+| 500,000   | Multi-provider divergence                    | Provider abstraction with normalized schemas, cost-based routing, dedicated workers         | Higher ops and evaluation burden            |
+| 5,000,000 | Global capacity and spend                    | Regional gateways, provider failover contracts, budget circuit breakers, model distillation | Complex governance, quality regression risk |
 
 We add quotas before adding providers; uncontrolled spend is a bigger early risk than provider capacity.
 
 ## 11. Failure Scenarios and Reliability
 
-| Scenario | Handling |
-| --- | --- |
-| Provider timeout | One bounded retry, then 502; never retry blindly on non-idempotent tool calls |
-| Provider 429 | Backoff with jitter; circuit breaker; secondary provider if policy allows |
-| Token budget exhausted | 429 with reset time; no calls to provider |
-| Streaming client disconnects | Cancel upstream request to avoid paying for unused tokens |
-| Malicious prompt | Input guardrails + tool allowlist; never pass raw source text as instructions |
-| Secret leak in logs | Structured logging with allowlisted fields; redaction tests |
-| Duplicate inference request | Idempotency key returns cached result for identical deterministic prompts |
-| Model version change | Prompt version pinned; canary 1% and compare eval metrics |
+| Scenario                     | Handling                                                                      |
+| ---------------------------- | ----------------------------------------------------------------------------- |
+| Provider timeout             | One bounded retry, then 502; never retry blindly on non-idempotent tool calls |
+| Provider 429                 | Backoff with jitter; circuit breaker; secondary provider if policy allows     |
+| Token budget exhausted       | 429 with reset time; no calls to provider                                     |
+| Streaming client disconnects | Cancel upstream request to avoid paying for unused tokens                     |
+| Malicious prompt             | Input guardrails + tool allowlist; never pass raw source text as instructions |
+| Secret leak in logs          | Structured logging with allowlisted fields; redaction tests                   |
+| Duplicate inference request  | Idempotency key returns cached result for identical deterministic prompts     |
+| Model version change         | Prompt version pinned; canary 1% and compare eval metrics                     |
 
 ## 12. Security Considerations
 
@@ -188,13 +192,13 @@ We add quotas before adding providers; uncontrolled spend is a bigger early risk
 
 ## 14. Architecture Trade-offs
 
-| Decision | Alternative | When each wins |
-| --- | --- | --- |
-| Gateway | Direct SDK calls | Gateway wins beyond 2 services; direct is simpler for a single prototype |
-| Cloud models | Local models | Cloud quality/reliability; local privacy and cost at high volume |
-| Streaming | Wait for full response | Streaming improves perceived latency; harder to validate before sending |
-| Fixed model | Dynamic router | Fixed is reproducible; router saves cost but needs evaluation |
-| Failover | Fail fast | Failover improves availability; can mask provider issues and raise cost |
+| Decision     | Alternative            | When each wins                                                           |
+| ------------ | ---------------------- | ------------------------------------------------------------------------ |
+| Gateway      | Direct SDK calls       | Gateway wins beyond 2 services; direct is simpler for a single prototype |
+| Cloud models | Local models           | Cloud quality/reliability; local privacy and cost at high volume         |
+| Streaming    | Wait for full response | Streaming improves perceived latency; harder to validate before sending  |
+| Fixed model  | Dynamic router         | Fixed is reproducible; router saves cost but needs evaluation            |
+| Failover     | Fail fast              | Failover improves availability; can mask provider issues and raise cost  |
 
 ## 15. Interview Follow-up Questions
 

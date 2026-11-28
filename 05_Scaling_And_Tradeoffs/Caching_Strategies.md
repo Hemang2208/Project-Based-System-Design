@@ -17,22 +17,26 @@ Design a caching layer that reduces database load and latency without serving st
 ## 3. Requirements and Assumptions
 
 **Functional**
+
 - Cache user profiles, product docs and computed counts.
 - Invalidate or update on writes.
 - Support per-tenant namespaces and manual purge.
 - Tolerate Redis restart without data loss beyond cache.
 
 **Non-functional**
+
 - p95 cached read < 10 ms; DB p95 < 100 ms.
 - Hit rate > 80% for hot read endpoints.
 - No cross-tenant keys or stale authorization decisions.
 
 **Assumptions**
+
 - Redis is the shared cache; small in-process L1 cache optional.
 - DB is source of truth.
 - Writes are much rarer than reads.
 
 **Clarifying questions**
+
 1. Is stale data acceptable? → up to 30 s for profiles, none for permissions.
 2. Are updates frequent? → occasional.
 3. Is the data large? → small JSON objects and counters.
@@ -108,17 +112,18 @@ flowchart LR
 
 ## 8. Detailed Component Design
 
-| Component | Responsibility |
-| --- | --- |
-| CDN/browser | Static assets and public responses; longest TTL |
-| L1 local cache | Tiny, short TTL (5–30 s) for hottest keys |
-| L2 Redis | Shared cache with tenant-prefixed keys |
-| Cache-aside app | Read path: L1 → Redis → DB → fill |
-| Invalidation publisher | On write, bump version/publish purge event |
-| Refresh lock | Only one request recomputes a cold/hot key |
-| Stats collector | Hit rate, eviction, stale and load metrics |
+| Component              | Responsibility                                  |
+| ---------------------- | ----------------------------------------------- |
+| CDN/browser            | Static assets and public responses; longest TTL |
+| L1 local cache         | Tiny, short TTL (5–30 s) for hottest keys       |
+| L2 Redis               | Shared cache with tenant-prefixed keys          |
+| Cache-aside app        | Read path: L1 → Redis → DB → fill               |
+| Invalidation publisher | On write, bump version/publish purge event      |
+| Refresh lock           | Only one request recomputes a cold/hot key      |
+| Stats collector        | Hit rate, eviction, stale and load metrics      |
 
 **Policy choice:**
+
 - Cache-aside: default for read-heavy data; app controls fill.
 - Read-through: cache library owns DB load; cleaner app, less control.
 - Write-through: write DB+cache together; strong freshness, higher write latency.
@@ -137,28 +142,28 @@ flowchart LR
 
 ## 10. Progressive Scaling Strategy
 
-| Users | Bottleneck | Change | Cost / trade-off |
-| --- | --- | --- | --- |
-| 50 | None | No cache; query DB | Simple, higher latency |
-| 5,000 | Repeated reads | Redis cache-aside + TTL jitter | Staleness window |
-| 50,000 | Hot keys and invalidation churn | Versioned keys, pub/sub purge, refresh locks | More moving parts |
-| 500,000 | DB load during spikes | L1 + L2, stale-while-revalidate, request coalescing | L1 stale for seconds |
+| Users     | Bottleneck                      | Change                                                      | Cost / trade-off                |
+| --------- | ------------------------------- | ----------------------------------------------------------- | ------------------------------- |
+| 50        | None                            | No cache; query DB                                          | Simple, higher latency          |
+| 5,000     | Repeated reads                  | Redis cache-aside + TTL jitter                              | Staleness window                |
+| 50,000    | Hot keys and invalidation churn | Versioned keys, pub/sub purge, refresh locks                | More moving parts               |
+| 500,000   | DB load during spikes           | L1 + L2, stale-while-revalidate, request coalescing         | L1 stale for seconds            |
 | 5,000,000 | Memory and cross-region latency | Redis Cluster sharding, regional caches, async invalidation | Eventual consistency complexity |
 
 Adding L1 at 50 users only creates stale-data bugs; add it when Redis latency/hot keys are measured.
 
 ## 11. Failure Scenarios and Reliability
 
-| Scenario | Handling |
-| --- | --- |
-| Cache stampede | Refresh lock + TTL jitter + request coalescing |
-| Redis down | DB reads with circuit breaker and strict rate limit |
-| Stale after write | Versioned keys and invalidation events; short L1 TTL |
-| Cross-tenant key | Mandatory namespace helper; tests with two tenants |
-| Purge lost | TTL bounds staleness; periodic reconciler reads `cache_invalidations` |
-| Hot key overload | Local L1 and replicas; never single global mutex for all keys |
-| Memory eviction | `maxmemory-policy allkeys-lru`; alert on eviction rate |
-| Cache filled with sensitive data | Encrypt/TTL/redaction; avoid caching auth decisions |
+| Scenario                         | Handling                                                              |
+| -------------------------------- | --------------------------------------------------------------------- |
+| Cache stampede                   | Refresh lock + TTL jitter + request coalescing                        |
+| Redis down                       | DB reads with circuit breaker and strict rate limit                   |
+| Stale after write                | Versioned keys and invalidation events; short L1 TTL                  |
+| Cross-tenant key                 | Mandatory namespace helper; tests with two tenants                    |
+| Purge lost                       | TTL bounds staleness; periodic reconciler reads `cache_invalidations` |
+| Hot key overload                 | Local L1 and replicas; never single global mutex for all keys         |
+| Memory eviction                  | `maxmemory-policy allkeys-lru`; alert on eviction rate                |
+| Cache filled with sensitive data | Encrypt/TTL/redaction; avoid caching auth decisions                   |
 
 ## 12. Security Considerations
 
@@ -177,14 +182,14 @@ Adding L1 at 50 users only creates stale-data bugs; add it when Redis latency/ho
 
 ## 14. Architecture Trade-offs
 
-| Decision | Alternative | When each wins |
-| --- | --- | --- |
-| Cache-aside | Write-through | Cache-aside is resilient and simple; write-through fresher but slower writes |
-| Versioned keys | Explicit deletes | Versioned avoids races; deletes save memory if done correctly |
-| TTL + jitter | Fixed TTL | Jitter prevents synchronised expiry; fixed TTL is predictable |
-| L1 + L2 | Redis only | L1 kills hot-key latency; Redis only is consistent across nodes |
-| Stale-while-revalidate | Fail closed | Better availability/latency; risks showing old data |
-| Redis Cluster | Single Redis | Cluster scales memory; single node is simpler |
+| Decision               | Alternative      | When each wins                                                               |
+| ---------------------- | ---------------- | ---------------------------------------------------------------------------- |
+| Cache-aside            | Write-through    | Cache-aside is resilient and simple; write-through fresher but slower writes |
+| Versioned keys         | Explicit deletes | Versioned avoids races; deletes save memory if done correctly                |
+| TTL + jitter           | Fixed TTL        | Jitter prevents synchronised expiry; fixed TTL is predictable                |
+| L1 + L2                | Redis only       | L1 kills hot-key latency; Redis only is consistent across nodes              |
+| Stale-while-revalidate | Fail closed      | Better availability/latency; risks showing old data                          |
+| Redis Cluster          | Single Redis     | Cluster scales memory; single node is simpler                                |
 
 ## 15. Interview Follow-up Questions
 

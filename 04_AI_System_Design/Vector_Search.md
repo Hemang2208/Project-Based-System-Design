@@ -17,22 +17,26 @@ Design a semantic search service that stores embeddings for documents, code and 
 ## 3. Requirements and Assumptions
 
 **Functional**
+
 - Upsert vectors with tenant ID, collection ID and metadata.
 - Similarity search with `topK` and filters (tenant, language, source, date).
 - Delete/update by source document; rebuild/version an index.
 - Return scores and stable IDs for downstream reranking.
 
 **Non-functional**
+
 - p95 search < 100 ms for 1M–10M vectors.
 - Recall@10 ≥ 0.9 on a golden set.
 - No cross-tenant results.
 
 **Assumptions**
+
 - Embedding dimension 1,536; cosine similarity.
 - Writes are much lower volume than reads.
 - Source-of-truth is the document store; the vector index is derived.
 
 **Clarifying questions**
+
 1. Are results for RAG or direct user search? → both; scores feed a reranker.
 2. What filters are common? → tenant and source type always; date often.
 3. How fresh must updates be? → < 1 minute.
@@ -119,16 +123,16 @@ flowchart LR
 
 ## 8. Detailed Component Design
 
-| Component | Responsibility |
-| --- | --- |
-| Ingestion worker | Chunk docs, compute ID, send to embedding service |
+| Component         | Responsibility                                      |
+| ----------------- | --------------------------------------------------- |
+| Ingestion worker  | Chunk docs, compute ID, send to embedding service   |
 | Embedding service | Versioned model; batch inference; stable dimensions |
-| Vector store | ANN index + metadata payload/filters |
-| Keyword index | Exact terms, symbols, IDs (BM25/tsvector) |
-| Search service | Validate filters, run both searches, merge scores |
-| Hybrid merger | Normalise dense/sparse scores (RRF) then rerank |
-| Cache | Cache query embedding + top results briefly |
-| Reindexer | Build new index version, swap atomically |
+| Vector store      | ANN index + metadata payload/filters                |
+| Keyword index     | Exact terms, symbols, IDs (BM25/tsvector)           |
+| Search service    | Validate filters, run both searches, merge scores   |
+| Hybrid merger     | Normalise dense/sparse scores (RRF) then rerank     |
+| Cache             | Cache query embedding + top results briefly         |
+| Reindexer         | Build new index version, swap atomically            |
 
 **HNSW vs IVF:** HNSW gives better recall and stable query latency with high memory; IVF-PQ compresses memory but loses recall. Start with HNSW; add PQ only when memory forces it.
 
@@ -148,28 +152,28 @@ flowchart LR
 
 ## 10. Progressive Scaling Strategy
 
-| Users | Bottleneck | Change | Cost / trade-off |
-| --- | --- | --- | --- |
-| 50 | None | Exact scan over a few thousand vectors | Simple, high recall, slow at scale |
-| 5,000 | Scan latency | pgvector HNSW + keyword index | Approximate recall, memory overhead |
-| 50,000 | Mixed filters | Metadata indexes + query cache; hybrid search | More storage, tuning needed |
-| 500,000 | Index build and memory | Partition by tenant/collection, tune HNSW `efConstruction/efSearch` | Higher recall costs more RAM/latency |
-| 5,000,000 | Single index too large | Sharded collections, IVF-PQ for cold data, replicas for read scale | Lossy recall, complex rebalance |
+| Users     | Bottleneck             | Change                                                              | Cost / trade-off                     |
+| --------- | ---------------------- | ------------------------------------------------------------------- | ------------------------------------ |
+| 50        | None                   | Exact scan over a few thousand vectors                              | Simple, high recall, slow at scale   |
+| 5,000     | Scan latency           | pgvector HNSW + keyword index                                       | Approximate recall, memory overhead  |
+| 50,000    | Mixed filters          | Metadata indexes + query cache; hybrid search                       | More storage, tuning needed          |
+| 500,000   | Index build and memory | Partition by tenant/collection, tune HNSW `efConstruction/efSearch` | Higher recall costs more RAM/latency |
+| 5,000,000 | Single index too large | Sharded collections, IVF-PQ for cold data, replicas for read scale  | Lossy recall, complex rebalance      |
 
 Do not use IVF-PQ at 50k vectors: the recall loss is unnecessary. Do not use a dedicated vector database before pgvector shows measured memory/latency pain.
 
 ## 11. Failure Scenarios and Reliability
 
-| Scenario | Handling |
-| --- | --- |
-| Embedding model version mismatch | Store model version per collection; reject incompatible queries |
-| Delete not reflected in index | Soft delete flag + filtered reads; periodic compaction |
-| Cross-tenant leakage | Mandatory tenant filter in service layer; RLS/payload policy backstop |
-| Recall drop after rebuild | Shadow index + golden-set gate before swap |
-| ANN node down | Replicas; degrade to keyword-only with explicit notice |
-| Query embedding service down | Cache recent query embeddings; fallback to keyword |
-| Hot query spam | Redis cache + rate limit |
-| Index corruption | Rebuild from source-of-truth documents |
+| Scenario                         | Handling                                                              |
+| -------------------------------- | --------------------------------------------------------------------- |
+| Embedding model version mismatch | Store model version per collection; reject incompatible queries       |
+| Delete not reflected in index    | Soft delete flag + filtered reads; periodic compaction                |
+| Cross-tenant leakage             | Mandatory tenant filter in service layer; RLS/payload policy backstop |
+| Recall drop after rebuild        | Shadow index + golden-set gate before swap                            |
+| ANN node down                    | Replicas; degrade to keyword-only with explicit notice                |
+| Query embedding service down     | Cache recent query embeddings; fallback to keyword                    |
+| Hot query spam                   | Redis cache + rate limit                                              |
+| Index corruption                 | Rebuild from source-of-truth documents                                |
 
 ## 12. Security Considerations
 
@@ -188,14 +192,14 @@ Do not use IVF-PQ at 50k vectors: the recall loss is unnecessary. Do not use a d
 
 ## 14. Architecture Trade-offs
 
-| Decision | Alternative | When each wins |
-| --- | --- | --- |
-| HNSW | IVF-PQ | HNSW for recall and predictable latency; IVF-PQ for memory-constrained corpora |
-| pgvector | Dedicated vector DB | pgvector for moderate scale and SQL joins; dedicated for huge sharded corpora |
-| Hybrid | Vector only | Hybrid for exact names/IDs; vector only for pure semantic similarity |
-| Pre-filter | Post-filter | Pre-filter avoids empty results; post-filter is simpler but unsafe with selective filters |
-| Soft delete | Immediate delete | Soft delete avoids index rebuild storms; immediate delete reduces stale exposure |
-| Cache | No cache | Cache helps repeated queries; risks stale results |
+| Decision    | Alternative         | When each wins                                                                            |
+| ----------- | ------------------- | ----------------------------------------------------------------------------------------- |
+| HNSW        | IVF-PQ              | HNSW for recall and predictable latency; IVF-PQ for memory-constrained corpora            |
+| pgvector    | Dedicated vector DB | pgvector for moderate scale and SQL joins; dedicated for huge sharded corpora             |
+| Hybrid      | Vector only         | Hybrid for exact names/IDs; vector only for pure semantic similarity                      |
+| Pre-filter  | Post-filter         | Pre-filter avoids empty results; post-filter is simpler but unsafe with selective filters |
+| Soft delete | Immediate delete    | Soft delete avoids index rebuild storms; immediate delete reduces stale exposure          |
+| Cache       | No cache            | Cache helps repeated queries; risks stale results                                         |
 
 ## 15. Interview Follow-up Questions
 

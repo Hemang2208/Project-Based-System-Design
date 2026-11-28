@@ -17,21 +17,25 @@ Design systems that continue serving correctly when instances, dependencies, net
 ## 3. Requirements and Assumptions
 
 **Functional**
+
 - Core read/write paths remain available during a single instance/AZ failure.
 - Degraded mode is explicit: cache-only/queue-only where safe.
 - Failed writes are never duplicated silently.
 
 **Non-functional**
+
 - 99.9% monthly availability (~43 min downtime) at 500k users.
 - 99.99% (~4.3 min) only for critical paths with justified cost.
 - RPO < 5 min, RTO < 30 min for the primary DB.
 
 **Assumptions**
+
 - Stateless app replicas behind an LB.
 - Postgres primary + synchronous/semi-synchronous replica.
 - Redis and queue are optional dependencies for degraded modes.
 
 **Clarifying questions**
+
 1. Which path is critical: checkout or analytics? → checkout only.
 2. Can we shed non-critical traffic? → yes.
 3. Is multi-region required? → no, multi-AZ first.
@@ -122,16 +126,16 @@ flowchart LR
 
 ## 8. Detailed Component Design
 
-| Component | Responsibility |
-| --- | --- |
-| LB/DNS | Health checks, failover across AZs, drain on deploy |
-| App replicas | Stateless; no local truth; timeouts on all dependencies |
-| Primary/replica | Fencing on promotion; PITR backups |
-| Redis cluster | Cache/rate limits; optional for degraded reads |
-| Queue + workers | Buffer bursts; idempotent consumers |
-| Feature flags | Disable non-critical features instantly |
-| Monitoring | SLOs, error budget burn, paging |
-| DR controller | Documented failover drills with confirm tokens |
+| Component       | Responsibility                                          |
+| --------------- | ------------------------------------------------------- |
+| LB/DNS          | Health checks, failover across AZs, drain on deploy     |
+| App replicas    | Stateless; no local truth; timeouts on all dependencies |
+| Primary/replica | Fencing on promotion; PITR backups                      |
+| Redis cluster   | Cache/rate limits; optional for degraded reads          |
+| Queue + workers | Buffer bursts; idempotent consumers                     |
+| Feature flags   | Disable non-critical features instantly                 |
+| Monitoring      | SLOs, error budget burn, paging                         |
+| DR controller   | Documented failover drills with confirm tokens          |
 
 **Retry rule:** retry only transient failures, max 2 attempts, exponential backoff + jitter, and only on idempotent operations. Never retry a payment without the same idempotency key.
 
@@ -149,30 +153,30 @@ flowchart LR
 
 ## 10. Progressive Scaling Strategy
 
-| Users | Bottleneck | Change | Cost / trade-off |
-| --- | --- | --- | --- |
-| 50 | Single machine failure | Daily backups + manual restore | Slow recovery |
-| 5,000 | App crash affects all users | 2 app replicas + LB health checks | Need shared session state |
-| 50,000 | DB single point | Managed replica + PITR + paging | Failover runbook needed |
-| 500,000 | AZ failure / deploy risk | Multi-AZ replicas, canary deploys, circuit breakers | Infra cost, ops discipline |
-| 5,000,000 | Correlated region failure | Multi-region DR, feature-flag shedding, chaos drills | Highest cost, consistency harder |
+| Users     | Bottleneck                  | Change                                               | Cost / trade-off                 |
+| --------- | --------------------------- | ---------------------------------------------------- | -------------------------------- |
+| 50        | Single machine failure      | Daily backups + manual restore                       | Slow recovery                    |
+| 5,000     | App crash affects all users | 2 app replicas + LB health checks                    | Need shared session state        |
+| 50,000    | DB single point             | Managed replica + PITR + paging                      | Failover runbook needed          |
+| 500,000   | AZ failure / deploy risk    | Multi-AZ replicas, canary deploys, circuit breakers  | Infra cost, ops discipline       |
+| 5,000,000 | Correlated region failure   | Multi-region DR, feature-flag shedding, chaos drills | Highest cost, consistency harder |
 
 We do not build multi-region at 50k users; fix backups, health checks and failover first.
 
 ## 11. Failure Scenarios and Reliability
 
-| Scenario | Handling |
-| --- | --- |
-| App instance crash | LB removes it; traffic shifts |
-| DB primary failure | Fenced promotion; RPO/RTO measured in drills |
-| Cache outage | Degraded DB path with rate limits |
-| Queue backlog | Scale workers; shed low-priority jobs |
-| Network partition | Fencing prevents split-brain; fail closed for writes |
-| Downstream timeout | Circuit breaker + bounded retries + fallback |
-| Bad deploy | Canary + instant rollback flag |
-| Duplicate webhook | Idempotency key/dedupe table |
-| Backup restore failure | Quarterly restore drills |
-| Monitoring outage | Pager on heartbeat loss; local fail-safe alerts |
+| Scenario               | Handling                                             |
+| ---------------------- | ---------------------------------------------------- |
+| App instance crash     | LB removes it; traffic shifts                        |
+| DB primary failure     | Fenced promotion; RPO/RTO measured in drills         |
+| Cache outage           | Degraded DB path with rate limits                    |
+| Queue backlog          | Scale workers; shed low-priority jobs                |
+| Network partition      | Fencing prevents split-brain; fail closed for writes |
+| Downstream timeout     | Circuit breaker + bounded retries + fallback         |
+| Bad deploy             | Canary + instant rollback flag                       |
+| Duplicate webhook      | Idempotency key/dedupe table                         |
+| Backup restore failure | Quarterly restore drills                             |
+| Monitoring outage      | Pager on heartbeat loss; local fail-safe alerts      |
 
 ## 12. Security Considerations
 
@@ -191,14 +195,14 @@ We do not build multi-region at 50k users; fix backups, health checks and failov
 
 ## 14. Architecture Trade-offs
 
-| Decision | Alternative | When each wins |
-| --- | --- | --- |
-| Multi-AZ | Single AZ | Multi-AZ survives zone failure; single AZ is cheaper |
-| Multi-region | Multi-AZ | Multi-region handles regional loss; adds consistency/cost complexity |
-| Retry | Fail fast | Retry helps transient blips; fail fast prevents overload |
-| Circuit breaker | Keep calling | Breaker protects caller/dependency; may delay recovery detection |
-| Strong consistency | Eventual | Strong for money/auth; eventual for feeds/metrics |
-| Load shedding | Accept all | Shedding protects core SLO; accepting all can cause total collapse |
+| Decision           | Alternative  | When each wins                                                       |
+| ------------------ | ------------ | -------------------------------------------------------------------- |
+| Multi-AZ           | Single AZ    | Multi-AZ survives zone failure; single AZ is cheaper                 |
+| Multi-region       | Multi-AZ     | Multi-region handles regional loss; adds consistency/cost complexity |
+| Retry              | Fail fast    | Retry helps transient blips; fail fast prevents overload             |
+| Circuit breaker    | Keep calling | Breaker protects caller/dependency; may delay recovery detection     |
+| Strong consistency | Eventual     | Strong for money/auth; eventual for feeds/metrics                    |
+| Load shedding      | Accept all   | Shedding protects core SLO; accepting all can cause total collapse   |
 
 ## 15. Interview Follow-up Questions
 
